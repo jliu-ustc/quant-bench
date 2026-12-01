@@ -1,12 +1,12 @@
 import json
-import socket
+import asyncio
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 from test_benchmark import TestSkill, sample
-from quant_bench.agent.dataelf import read_pi_log, tool_handler
+from quant_bench.agent.dataelf import read_pi_log
 from quant_bench.contracts import CandidateError, DataUnavailable
 from quant_bench.report import fingerprint
 from quant_bench.runner import Run
@@ -32,24 +32,19 @@ class CallTraceTests(unittest.TestCase):
     def test_agent_transport_errors(self):
         with tempfile.TemporaryDirectory() as root:
             run = Run(sample("factor"), TestSkill(), root)
-            for body, expected in [
-                (b"{", "request_error"),
-                (b'{"name":"get_data","args":{"x":NaN},"id":"1"}', "request_error"),
-                (b'{"name":"get_data","args":{},"id":"2"}', "request_error"),
-                (b'{"name":"search_interfaces","args":{"keyword":""},"id":"3"}', None),
-            ]:
-                client, server = socket.socketpair()
-                with client, server:
-                    client.sendall(b"POST / HTTP/1.0\r\nContent-Length: " + str(len(body)).encode()
-                                   + b"\r\n\r\n" + body)
-                    tool_handler(run)(server, ("localhost", 0), None)
-                    server.shutdown(socket.SHUT_WR)
-                    with client.makefile("rb") as response:
-                        answer = json.loads(response.read().split(b"\r\n\r\n", 1)[1])
-                    self.assertEqual(answer.get("status"), expected)
+            from quant_bench.research.mcp import build_server
+            from mcp import Client
+
+            async def requests():
+                server = build_server(run)
+                async with Client(server) as client:
+                    for name, args in [("unknown", {}), ("get_data", {"columns": []}),
+                                       ("search_interfaces", {"keyword": ""})]:
+                        result = await client.call_tool(name, args)
+                        self.assertEqual(result.is_error, name != "search_interfaces")
+            asyncio.run(requests())
             events = [json.loads(line) for line in (run.report.path / "events.jsonl").read_text().splitlines()]
-            self.assertEqual(sum(e["event"] == "transport_error" for e in events), 2)
-            self.assertEqual([e["status"] for e in events if e["event"] == "tool_result"], ["request_error", "ok"])
+            self.assertEqual([e["status"] for e in events if e["event"] == "tool_result"], ["ok"])
 
     def test_pi_validation_failure_before_dispatch(self):
         args = {"column": "private-value"}

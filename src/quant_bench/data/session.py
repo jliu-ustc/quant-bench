@@ -10,9 +10,6 @@ from . import corporate_actions, suspensions
 from .policy import BARS, CALENDAR, FIELDS, query_bounds
 
 
-PERIODS = ("train", "validation", "test")
-
-
 class PartitionUnavailable(DataUnavailable):
     def __init__(self, period, cause):
         super().__init__(str(cause))
@@ -77,7 +74,7 @@ class Session:
 
     def history(self, stage):
         """Continuous market history from training start through this stage's end."""
-        periods = PERIODS[:PERIODS.index(stage) + 1]
+        periods = self.task.periods[:self.task.periods.index(stage) + 1]
         return pd.concat([self.partition(p, include_gap=True) for p in periods]).sort_index()
 
     def _load_partition(self, period):
@@ -91,7 +88,7 @@ class Session:
         if len(dates) < 2:
             raise DataUnavailable("calendar missing or evaluation period too short")
         if period != "train":
-            previous = PERIODS[PERIODS.index(period) - 1]
+            previous = self.task.periods[self.task.periods.index(period) - 1]
             previous_end = getattr(self.task, previous)[1]
             dates = self.days[(self.days > str(previous_end)) & (self.days <= str(end))]
         if self.task.research_price == "hfq":

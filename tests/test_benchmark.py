@@ -7,7 +7,9 @@ from unittest.mock import patch
 import numpy as np
 import pandas as pd
 from quant_bench.contracts import Task, CandidateError, DataUnavailable, DataConflict
-from quant_bench.agent.dataelf import pi_tools
+import asyncio
+from types import SimpleNamespace
+from quant_bench.research.mcp import build_server
 from quant_bench.research.protocol import instructions
 from quant_bench.data.policy import CALENDAR
 from quant_bench.data.session import Session
@@ -19,6 +21,11 @@ from quant_bench.report import summarize_usage
 from quant_bench.runner import Run
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def public_tools(task):
+    run = SimpleNamespace(task=task, materials=bool(task.research_sources), research=task.kind == "prediction")
+    return [tool.name for tool in asyncio.run(build_server(run).list_tools())]
 
 
 class TestSkill:
@@ -55,17 +62,17 @@ class BenchmarkTests(unittest.TestCase):
             self.assertIn("submit_final(candidate=N)", prompt)
             self.assertEqual("submit_final(source=...)" in prompt, kind != "prediction")
             self.assertEqual("unadjusted opening price" in prompt, kind == "portfolio")
-            self.assertEqual("run_python" in pi_tools(task), kind == "prediction")
+            self.assertEqual("run_python" in public_tools(task), kind == "prediction")
         raw = sample("factor").model_copy(update={"adjustment": "none", "max_trials": 0})
         self.assertIn("unadjusted prices (none)", instructions(raw))
         self.assertNotIn("backward-adjusted", instructions(raw))
         self.assertIn("zero validation trials", instructions(raw))
 
-    def test_pi_tools_match_prediction_inputs_and_research_sources(self):
+    def test_mcp_tools_match_prediction_inputs_and_research_sources(self):
         task = Task.load(ROOT / "tasks/prediction/alpha158_cn_001.yaml")
-        self.assertEqual(set(pi_tools(task)), {"trial", "submit_final", "run_python"})
+        self.assertEqual(set(public_tools(task)), {"trial", "submit_final", "run_python"})
         task = Task.load(ROOT / "tasks/prediction/alpha158_cn_001_research.yaml")
-        self.assertEqual(set(pi_tools(task)), {"trial", "submit_final", "run_python", "read_research", "search_research"})
+        self.assertEqual(set(public_tools(task)), {"trial", "submit_final", "run_python", "read_research", "search_research"})
         self.assertIn("/data/train/alpha158.csv", instructions(task))
         self.assertNotIn("get_data", instructions(task))
 
@@ -110,9 +117,9 @@ class BenchmarkTests(unittest.TestCase):
                         row["volume"] += task.universe.index(args["symbol"])
                 return rows
 
-        self.assertEqual(task.evaluator_version, "factor-coverage-2-hfq")
+        self.assertEqual(task.evaluator_version, "factor-coverage-2.1-hfq")
         self.assertEqual(task.model_copy(update={"adjustment": "none"}).evaluator_version,
-                         "factor-coverage-2-raw")
+                         "factor-coverage-2.1-raw")
         for direct in (False, True):
             with self.subTest(direct=direct), tempfile.TemporaryDirectory() as tmp:
                 run = Run(task, VolumeSkill(), tmp)

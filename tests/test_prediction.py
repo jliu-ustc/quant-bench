@@ -151,6 +151,7 @@ class PredictionMCPTests(unittest.TestCase):
     async def _client(self, tmp):
         server_script = """
 import sys
+sys.path.insert(0, 'src')
 sys.path.insert(0, 'tests')
 from test_benchmark import TestSkill, sample
 from quant_bench.runner import Run
@@ -165,7 +166,7 @@ finally:
         async with stdio_client(server) as (r, w), ClientSession(r, w) as client:
             public = await client.initialize()
             self.assertIn("run_python", public.instructions)
-            self.assertEqual({t.name for t in (await client.list_tools()).tools}, {"run_python","trial","submit_final"})
+            self.assertEqual({t.name for t in (await client.list_tools()).tools}, {"run_python","trial","submit_final","get_data","aggregate_result","compute_result","search_interfaces","describe_interface"})
 
             async def call(name, **args):
                 result = await client.call_tool(name, args, read_timeout_seconds=180)

@@ -3,7 +3,7 @@ import re
 from .data.policy import BARS, FIELDS
 from .report import fingerprint
 
-TOOLS = {"search_research", "read_research", "run_python", "search_interfaces", "describe_interface", "get_data", "aggregate_result",
+TOOLS = {"list_reference_factors", "search_research", "read_research", "run_python", "search_interfaces", "describe_interface", "get_data", "aggregate_result",
          "compute_result", "trial", "submit_final"}
 
 

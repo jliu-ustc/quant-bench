@@ -49,6 +49,11 @@ def instructions(task):
         contract = _PREDICTION.format(training_data=data, features=features)
     else:
         contract = _MARKET_DATA + "\n\n" + (_FACTOR if task.kind == "factor" else _PORTFOLIO)
+        if task.admission:
+            contract += ("\n\nYou may call list_reference_factors(offset=0, limit=20) to inspect the fixed "
+                         "reference formulas. Validation trials report the closest reference, signed mean daily "
+                         "rank correlation and comparable days on validation data. Library admission is evaluated "
+                         "separately after freezing. Only the final frozen expression is considered.")
         if task.max_trials:
             contract += ("\n\nYou may call trial(source=...) to evaluate a candidate on the validation period. "
                          "To finalize a previously evaluated version, call submit_final(candidate=N). "

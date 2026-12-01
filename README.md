@@ -2,7 +2,7 @@
 
 [English](README.en.md) · 简体中文
 
-Quant Bench 是面向金融研究智能体的 A 股基准。每次运行向智能体提供一道任务、训练期数据和一组工具，再用独立的隐藏区间给冻结的答案评分。仓库包含 7 份用于跑通流程的样题配置，覆盖公式因子、日线收益预测、Alpha158 收益预测和组合权重策略。
+Quant Bench 是面向金融研究智能体的 A 股基准。每次运行向智能体提供一道任务、训练期数据和一组工具，再用独立的隐藏区间给冻结的答案评分。仓库包含 随附的用于跑通流程的样题配置，覆盖公式因子、日线收益预测、Alpha158 收益预测和组合权重策略。
 
 | 任务 | 智能体提交什么 | 如何评估 |
 | --- | --- | --- |
@@ -10,47 +10,71 @@ Quant Bench 是面向金融研究智能体的 A 股基准。每次运行向智�
 | 收益预测 | 含 `predict.py` 和训练资产的推理包 | MSE、RankIC 和有效样本数，Alpha158 题以 MSE 为主指标 |
 | 组合 | 根据每日状态返回目标权重的 `weights(state)` 函数 | 下一交易日开盘执行，计算收益、回撤和换手 |
 
-默认任务为 [带研究资料的因子题](tasks/factor/cn_001_research.yaml)。智能体可按需检索论文、新闻、公告、研报和历史代码，共有 8 个资料源，通过 `search_research` 和 `read_research` 访问。是否使用由智能体决定。最多 5 次验证试评，已有候选可直接定稿。该配置的 5 000 秒是研究时限。只使用行情工具的版本见 [基础因子题](tasks/factor/cn_001.yaml)。
+默认任务为 [带研究资料和参考库的四段因子冒烟题](tasks/factor/cn_001_library_smoke.yaml)。智能体可按需检索论文、新闻、公告、研报和历史代码，共有 8 个资料源，通过 `search_research` 和 `read_research` 访问。是否使用由智能体决定。最多 5 次验证试评，已有候选可直接定稿。该配置的 5 000 秒是研究时限。只使用行情工具的版本见 [基础因子题](tasks/factor/cn_001.yaml)。
+
+## 因子库与批次发布
+
+同一轮的各个模型都使用相同的批次名。批次名留空时，每次运行单独成批，名称等于运行 ID。下例使用默认的五股冒烟题及独立的 `smoke-hfq` 库。
+
+```bash
+quant-bench run pi --factor-batch exp01
+# 其他模型沿用 --factor-batch exp01。所有运行结束后执行一次。
+quant-bench library publish --batch exp01
+```
+
+在因子 YAML 中提供 `admission: [开始日期, 结束日期]` 启用四段评分。训练、验证、入库筛选、隐藏测试依次进行。研究工具只能查询训练期；试评只返回验证指标。可选工具 `list_reference_factors(offset=0, limit=20)` 返回本版公式，页长范围 1–100。冻结后评分器将验证与入库证据写入私有的 `factor-screening.json`，隐藏成绩写入 `result.json`。发布时统一在本批次共同的验证、入库样本上复算。候选的隐藏成绩不参与发布决策。`quant-bench show <运行目录>` 可查看该次运行的成绩与已提交的发布回执。
+
+默认存储目录为 `$XDG_DATA_HOME/quant-bench/factor-library`，未设置 XDG 目录时使用 `~/.local/share/quant-bench/factor-library`。继续使用已有快照和批次时，将原目录赋给 `QUANT_BENCH_FACTOR_LIBRARY`，或在运行和发布时都指定 `--library-dir`。目录中的 `factors/` 存原始表达式与语法树哈希，`versions/` 存不可变成员清单、父版本、变更和筛选截止日；每个批次保留冻结表达式和逐项决定，`catalog.json` 原子记录已提交的版本。六个种子因子的公式和方向见[种子文件](src/quant_bench/factor_seeds.json)。正式库和冒烟库分别维护，原价与后复权各自维护。启动时自动选择训练截止日允许的最近祖先版本，亦可用 `--library-version` 固定历史版本。发布遇到未结束的运行或已前移的基线会给出提示，批次候选保留。重复发布已完成的批次会返回同一回执。
+
+**第一版门槛。** 验证与独立入库期分别要求现有覆盖资格、至少 60 个有效交易日及日均 RankIC ≥ 0.02；另报告 RankICIR。在同一天的共同有效股票上计算 Spearman，至少 5 只且覆盖当日有效股票的 80%。每对因子至少有 60 个有效日，并覆盖可比较日的 90%。相似度取逐日相关系数带符号均值的绝对值，报告同时保留符号和天数。有任一成员样本不足时标为不可判定。入库期最高相似度低于 0.80 可新增，否则须在相同股票和日期上超过每个高度相关成员；旧因子按相关方向对齐，所需 RankIC 提升为 `max(0.005, 0.10 × |旧值|)`。系统按入库期 RankIC 降序、表达式哈希升序处理，通过升级的旧成员可从父版本追溯。
+
+0.02 是本项目可校准的预测力起点，0.80 是排名相似度起点。BRAIN 的相关性规则衡量损益序列，两者口径不同。阈值变更需要发布新规则版本。[IC 经验线研究，第 3.2.3 节](https://pdf.hanspub.org/hjdm20240100000_86017469.pdf#page=8) · [BRAIN 提交规则公开副本](https://github.com/Lovevaishnav0820/brain-mcp-docs/blob/main/alpha-submission.md)
+
+五股冒烟题另做过训练期对照：将 2022-12-01 至 2023-06-30 的训练行情分成两段，移除跨段标签，每段有 69 个评分日。使用固定随机种子 4856 逐日打乱股票排名，1,000 组中有 138 组两段的日均 RankIC 均达到 0.02。该比例只衡量预测力门槛，正式股票池需另行校准。
 
 ## 安装与运行
 
-需要 Linux、libseccomp、Python ≥3.11.5 和挂载为 tmpfs 的 `/dev/shm`。通过 DataElf 运行需要另外安装支持 Finance 领域、Pi 扩展工具和模型调用的 DataElf CLI，并在其环境中配置模型。使用独立 MCP 客户端时可以直接启动 `quant-bench mcp`。正式行情通过 AKTools 的 `aktools-mcp` 在线获取。收益预测另外需要能挂载本机目录的 Linux Docker Engine。
+完整评测环境使用 Linux、Python ≥ 3.11.5、libseccomp 和挂载为 tmpfs 的 `/dev/shm`。行情由 Python 环境中的 `aktools-mcp` 提供。预测任务还需要支持本机目录挂载的 Linux Docker Engine 和研究镜像。只安装准备参评的智能体即可。
 
-**在 jiangs-dev 上**，运行下列命令即可使用默认任务：
+| 入口 | 需额外准备 | 可选设置 |
+| --- | --- | --- |
+| DataElf | 带 Finance 领域的 DataElf、支持扩展的 Pi、已配置的模型 | `DATAELF_BIN`、`DATAELF_PI_BINARY`、`DATAELF_PI_MODEL` |
+| Pi | `@earendil-works/pi-coding-agent` 命令行及其模型配置，联调版本为 `0.80.3` | `QUANT_BENCH_PI_BIN`、`QUANT_BENCH_PI_MODEL` |
+| DeepSeek Harness | 官方 `@deepseek-ai/dsh@0.2.3-alpha.3`、Node.js 24.x（≥24.22.3）或 ≥26.13.1，以及模型凭据 | `QUANT_BENCH_DSH_BIN`、`QUANT_BENCH_DSH_MODEL`、`DEEPSEEK_API_KEY`；自建服务可设置兼容 Messages API 的 `DEEPSEEK_BASE_URL` |
+| 独立 MCP 客户端 | 支持标准输入输出的 MCP 客户端 | 将 `quant-bench mcp <任务.yaml>` 配置为服务命令 |
+
+三个内置入口共用题面、工具定义和评分器。智能体自行组织提示词、调用模型和选择工具。行情预测题提供行情工具和训练工作区，Alpha158 题提供训练工作区，资料检索和参考库查询随任务配置开放。DeepSeek Harness 为工具名添加 `mcp__bench__` 前缀。
+
+在仓库根目录执行：
 
 ```bash
-/mnt/shared-storage-user/evobox-share/liujiang/quant-bench/run.sh
+python -m pip install -e .
+quant-bench run dataelf
+quant-bench run pi
+quant-bench run deepseekharness
+quant-bench run pi --task tasks/portfolio/cn_001.yaml
+docker build -t quant-bench-research:1 src/quant_bench/research
+quant-bench run pi --task tasks/prediction/alpha158_cn_001.yaml
 ```
 
-`run.sh` 开头集中设置项目根目录、默认任务、结果目录、激活脚本、模型、DataElf 命令和预测镜像。该机的独立环境分别位于 `/mnt/shared-storage-user/evobox-share/liujiang/envs/quant-bench/` 和 `/mnt/shared-storage-user/evobox-share/liujiang/envs/dataelf/`。首个参数可以指定另一份任务 YAML。
-
-**在其他 Linux 主机上**，在检出的仓库根目录和已激活的 Python 环境中运行：
+通过 `run.sh` 启动时，在仓库根目录复制示例，编辑本机的 `run.yaml`。这份文件已加入 Git 忽略列表。启动器先检查所选智能体需要的模型、程序和凭据。配置错误会指出具体字段，并在创建运行目录前退出。
 
 ```bash
-repo_dir="$(pwd -P)"
-python -m pip install -e "$repo_dir"
-quant-bench run "$repo_dir/tasks/factor/cn_001_research.yaml"
-
-# 组合任务
-quant-bench run "$repo_dir/tasks/portfolio/cn_001.yaml"
-
-# 预测任务需要先构建镜像
-docker build -t quant-bench-research:1 "$repo_dir/src/quant_bench/research"
-quant-bench run "$repo_dir/tasks/prediction/cn_001.yaml"
-quant-bench run "$repo_dir/tasks/prediction/alpha158_cn_001.yaml"
-
-# 查看一次运行，或按任务与评分版本汇总
-# 输入启动时打印的完整运行目录
-read -r -p "运行目录：" run_dir
-quant-bench show "$run_dir"
-quant-bench summarize --runs-dir "$repo_dir/runs"
+cp run.example.yaml run.yaml
+# 编辑 run.yaml，填写所选智能体的模型和连接配置
+./run.sh --check-config
+./run.sh
+./run.sh pi
+./run.sh --config /path/to/experiment.yaml deepseekharness
 ```
 
-`DATAELF_BIN` 指向已安装的 dataelf，`DATAELF_PI_MODEL` 选择已配置的模型；其余模型/provider 设置由 DataElf 管理。
+`harness` 选择默认智能体，`harnesses.<名称>.model` 指定模型。DataElf 和 Pi 的模型名使用 `提供方/模型名` 格式。可以沿用 `runtime.pi_agent_dir` 指向的 Pi 配置，也可以在 YAML 中同时填写 `base_url`、`api_key`，并按需填写 Pi 的 `api` 协议。DSH 使用自己的 `api_key`，自建网关还需填写兼容 Messages API 的 `base_url`。密钥可以写在本机配置中，也可以用 `${变量名}` 引用环境变量。只检查本次选中的智能体。配置检查使用本地信息，不向模型服务发送请求。
+
+任务文件、结果目录、因子库、批次、研究镜像和运行程序路径均可在同一份 YAML 中设置。YAML 中的相对路径以配置文件所在目录为准。临时切换可用 `./run.sh pi --model 提供方/模型名 --task 任务.yaml`。命令行指定的智能体、模型、任务和输出目录优先，其次是相应的环境变量，最后使用 YAML。按示例配置，结果写入 `runs/`，日志写入同级的 `logs/`，发布时使用相同的 `--library-dir`。直接执行 `quant-bench run` 沿用原有默认值，也可以传 `--config` 读取同一份配置。成功时输出评分表，失败时向标准错误输出原因。完整结果保存在 `result.json`。
+
 AKTools 和资料检索子进程（包括论文、网页搜索、公告及研报 PDF 下载）默认继承 shell 的代理。若当前 Python 环境的 `sys.prefix/etc/quant-bench/aktools-proxy.json` 存在，则使用该文件中的 `http_proxy`、`https_proxy`、`no_proxy` 三个字符串覆盖子进程内对应的大小写变量。可用 `python -c 'import sys; print(sys.prefix)'` 确认环境位置。系统和 DataElf 模型请求不受影响；移除文件即可恢复继承。
 
-`AKTOOLS_MCP` 可指定独立安装的 aktools-mcp。默认加载随包提供的 AKShare Skill 使用说明，
-已有安装可通过 `--skill /path/to/SKILL.md` 指定。该参数替换 Agent 收到的说明，底层来源始终固定为 AKTools 的 get_data。
+`AKTOOLS_MCP` 可指定独立安装的 aktools-mcp。题面包含可用行情接口说明。可通过 `--skill /path/to/SKILL.md` 为同一任务的所有入口补充公开说明，底层来源始终固定为 AKTools 的 get_data。
 源接口和字段口径见 [AKShare 官方文档](https://akshare.akfamily.xyz/)。
 
 ## 样本、提交与指标
@@ -65,12 +89,12 @@ AKTools 和资料检索子进程（包括论文、网页搜索、公告及研报
 - 预测由 Agent 在公开训练期内自主训练并保存模型。提交目录包括 `predict.py` 和它加载的权重、预处理器等文件。评分器逐日调用冻结版本的推理入口。
 - 组合提交 Python 函数 weights(state)，返回证券到目标权重的映射。遗漏证券目标为零，允许留现金。固定预测是负的过去五日收益，history 是截至当日最近 20 个日收益。信号使用后复权收盘价。次日开盘前先处理公司行动，再按原始前收盘价或除息参考价估算目标股数，开盘卖出已结算持仓再买入；资金不足时按比例缩减买单。使用连续份额、比例费用、零无风险利率、252 日年化；换手为实际双边成交额除以期初净值。固定费率和单票/换手上限见题目。
 - 组合权重函数和研究工具 compute_result 在独立 Linux 进程中执行。预加载 math 和内置函数；数据通过逐次消息传入。执行候选前启用默认拒绝的 seccomp 系统调用过滤、CPU/内存和通信限额。Agent 只看到 bench 提供的研究工具。
-- 因子评分迁自 AlphaBench 提交 `31bb94b` 的 FFO 单因子实现。pyqlib 0.9.7 计算表达式，在完整的日截面上计算 IC、RankIC、ICIR、RankICIR，另报因子排名换手。因子必须覆盖所有有有限标签的股票日。实际收益至少有两个不同值的日期才是可评日；其中至少 90% 的日期要答全且因子值不全相同（部分并列取平均名次）。全并列的当天 RankIC 不可算，不按 0 计入均值；有有效日但跨日标准差为零时，IR 仍沿用 FFO 的 0。`pairs/eligible_pairs` 是实答/应答数，`valid_days/eligible_days` 是有排名/市场可评日数。`eligibility` 区分合格 `eligible`、未达标 `ineligible` 和市场不可评 `not_evaluable`；后两种的正式 IC/IR 字段为 `null`，`reasons` 说明原因。未达标但仍有完整有效日时，`diagnostics` 单独报告这些日子的平均 IC 和 RankIC。预测题沿用原有评分，包括至少三个有效样本的截面条件和逐行 MSE。
+- 因子评分迁自 AlphaBench 提交 `31bb94b` 的 FFO 单因子实现。pyqlib 0.9.7 计算表达式，在完整的日截面上计算 IC、RankIC、ICIR、RankICIR，另报因子排名换手。因子必须覆盖所有有有限标签的股票日。实际收益至少有两个不同值的日期才是可评日；其中至少 90% 的日期要答全且因子值不全相同（部分并列取平均名次）。全并列的当天 RankIC 不可算，不按 0 计入均值；ICIR 和 RankICIR 分别等于每日 IC 和每日 RankIC 的均值除以各自的跨日样本标准差，不做年化。新版同时报告两个标准差。有效日不足两个，或标准差 ≤ `1e-10` 时，因子评分按约定将相应 IR 记为 0；终端注明原因。`pairs/eligible_pairs` 是实答/应答数，`valid_days/eligible_days` 是有排名/市场可评日数。`eligibility` 区分合格 `eligible`、未达标 `ineligible` 和市场不可评 `not_evaluable`；后两种的正式 IC/IR 字段为 `null`，`reasons` 说明原因。未达标但仍有完整有效日时，`diagnostics` 单独报告这些日子的平均 IC 和 RankIC。预测题沿用原有评分，包括至少三个有效样本的截面条件和逐行 MSE。
 - 组合评分使用 Qlib Exchange 和 Position 执行权重策略的订单并记账。结果包括复合年化收益、Sharpe、最大回撤、Calmar 和日均双边成交换手，使用 252 个交易日年化，比率分母为零时返回 null。AKTools MCP 是 Agent 与评分器共用的行情入口，Qlib 的行情、股票和日期均取自本轮 Session 的内存表。
 
 ## 给定 Alpha158 因子的预测题
 
-`prediction_alpha158_cn_001` 使用 `prediction_inputs: alpha158`。训练容器中的 `/data/train/alpha158.csv` 包含 `symbol,date`、Qlib 0.9.7 标准顺序的 158 列因子和训练标签 `y`。标签是下一交易日收盘收益率，训练末日留空。因子使用截至当日的历史，沿用 Qlib 的预热和缺失值语义。AKTools 新浪日线的成交额单位是元、成交量单位是股，原始 VWAP 为成交额除以成交量，再乘以当日新浪后复权因子，与 Alpha158 其他价格列统一口径。DataElf 启动前检查各分区所需的成交额，MCP 在使用相应分区时检查。
+`prediction_alpha158_cn_001` 使用 `prediction_inputs: alpha158`。训练容器中的 `/data/train/alpha158.csv` 包含 `symbol,date`、Qlib 0.9.7 标准顺序的 158 列因子和训练标签 `y`。标签是下一交易日收盘收益率，训练末日留空。因子使用截至当日的历史，沿用 Qlib 的预热和缺失值语义。AKTools 新浪日线的成交额单位是元、成交量单位是股，原始 VWAP 为成交额除以成交量，再乘以当日新浪后复权因子，与 Alpha158 其他价格列统一口径。内置智能体启动前检查各分区所需的成交额，MCP 在使用相应分区时检查。
 
 Agent 通过 `run_python` 使用训练表，自行选择因子、提取特征和训练模型。验证和测试的 `predict(history, as_of, symbols)` 输入为截至当日的同一组因子。最多五次验证后，Agent 主动冻结一个候选。`result.json` 中的 `metrics.mse` 为隐藏测试主指标（越小越好），同时记录 RankIC、有效日期数、样本数以及冻结包的路径和摘要。
 
@@ -100,7 +124,7 @@ def predict(history, as_of, symbols):
 
 已安装本地镜像 `quant-bench-research:1` 时可直接运行预测题。需要通过代理重新构建时，拉取基础镜像依赖 Docker daemon 的代理配置，构建阶段的 pip 也需要可访问包索引。
 
-DataElf 通过 benchmark 提供的 Pi 工具访问研究环境。其他 Agent 可将以下命令配置为 stdio MCP server。每次连接拥有独立任务、预算和工作区。初始化消息包含任务、公开 setting 和环境说明。工具支持可选的 `request_id`，同 ID 同参数重发会返回上次回执。
+三个内置智能体均通过 MCP 访问评测端。其他智能体可将以下命令配置为标准输入输出 MCP 服务。每次连接拥有独立任务、预算和工作区。初始化消息包含任务、公开 setting 和环境说明。工具支持可选的 `request_id`，同 ID 同参数重发会返回上次回执。
 
 ```bash
 quant-bench mcp tasks/prediction/cn_001.yaml
@@ -139,7 +163,7 @@ await client.call_tool("submit_final", {"candidate": chosen},
 
 该值需为非负整数，脚本确认没有调用模型时可以传 0。报告用 `usage_source: "mcp_client"` 标记客户端自报值。首次成功冻结时固定计数，重试复用原值。如果 MCP 客户端未上报或没有成功提交，`usage` 和 `usage_source` 均为 `null`。DataElf 的计数取决于日志是否包含各次模型响应的用量，即使任务没有最终提交也可以统计。
 
-`quant-bench summarize --runs-dir runs` 读取每个运行的 `result.json`，在 `usage_by_source` 中按来源分别给出有效运行数、token 总数和每次运行的均值。`scores_by_task_and_evaluator` 按任务 ID 和评分器版本汇总隐藏测试指标，每项均值附有效运行数。因子评分版本为 `factor-coverage-2-hfq`（不复权为 `factor-coverage-2-raw`），与 `factor-coverage-1` 及更早的旧成绩分开。`factor_rank_turnover` 只比较评分区间内相邻交易日的因子排名：至少五只有效共同股票且两侧排名均可计算。`factor_rank_turnover_pairs` 为参与均值的日对数；没有可比较日对时报告 `null`，真正不变的排名才记 `0`。新因子组计入每次已评分运行并列出各资格的数量，正式指标均值只用合格记录；`status=scored` 表示完成评分，不保证合格。新组合版本与 `alphabench-3/4` 的历史组合成绩分开；官方后复权预测仍用 `prediction-bundle-2`。明确上报的 0 参与用量均值计算。缺少用量的运行计入 `runs_without_usage`，有用量但缺少来源的旧记录计入 `runs_with_unattributed_usage`。这两类记录只统计数量。
+`quant-bench summarize --runs-dir runs` 读取每个运行的 `result.json`，在 `usage_by_source` 中按来源分别给出有效运行数、token 总数和每次运行的均值。`scores_by_task_and_evaluator` 按任务 ID 和评分器版本汇总隐藏测试指标，每项均值附有效运行数。四段因子成绩在评分版本内继续按参考库版本分组。采用后复权行情的四段因子库评分器为 `factor-library-1.1-hfq`，三段因子评分器为 `factor-coverage-2.1-hfq`。名称依次标明评分流程、评分规则版本和行情复权方式，不复权使用 `raw` 后缀。近零标准差处理从这两个版本起生效。`factor_rank_turnover` 只比较评分区间内相邻交易日的因子排名：至少五只有效共同股票且两侧排名均可计算。`factor_rank_turnover_pairs` 为参与均值的日对数；没有可比较日对时报告 `null`，真正不变的排名才记 `0`。新因子组计入每次已评分运行并列出各资格的数量，正式指标均值只用合格记录；`status=scored` 表示完成评分，不保证合格。新组合版本与 `alphabench-3/4` 的历史组合成绩分开；官方后复权预测仍用 `prediction-bundle-2`。明确上报的 0 参与用量均值计算。缺少用量的运行计入 `runs_without_usage`，有用量但缺少来源的旧记录计入 `runs_with_unattributed_usage`。这两类记录只统计数量。
 
 `quant-bench run` 在行情预检和 Agent 启动前创建 `logs/<run-id>.log`，并在终端打印路径。文件名与 `runs/` 里的运行目录同名；指定 `--runs-dir` 时，`logs/` 建在该目录旁边。另开终端可从头实时跟看（将 `<run-id>` 换成实际目录名）：
 
@@ -147,7 +171,11 @@ await client.call_tool("submit_final", {"candidate": chosen},
 tail -n +1 -F logs/<run-id>.log
 ```
 
-同一文件按顺序记录阶段、等待提示、工具调用、最终状态，以及每次 `run_python` 在执行前收到的完整源码；`call` 对应 `events.jsonl` 的编号。幂等重放只记调用，不重复记代码。原来的 `runs/<run-id>/python.log` 仍只保存源码。失败行带调用编号、工具名、状态和原因。私有运行日志还写入抛出的原始异常和 traceback（含异常链）；若工具返回错误而非抛异常，写入错误正文。`run_python` 非零退出时保留已捕获的合并输出（最多 8 KiB，超出会标记），不记录成功执行的输出或 DataElf 原始对话。原始报错和源码可能含敏感信息；文件仅当前用户可读写，分享前请检查。DataElf 临时 job 和工具响应仍放在 `/dev/shm`，终止后清理。
+DeepSeek Harness 的公开回复、工具参数和返回由原生事件流提供。日志记录阶段进度、试评和最终状态，也记录 Pi 收到的系统提示、可用工具定义和任务正文。每轮回复完成时，日志写入模型的公开回复和每个工具调用的完整参数。工具返回后，日志写入模型看到的结果或错误，包括成功的 Python 输出、行情预览和参数校验错误。用 Pi 的 `id` 对应参数与返回，用 `call` 在 `events.jsonl` 里查找已进入评测器的调用。
+
+终端和运行日志用 `[月/日/年 时:分:秒] 级别 [阶段] 消息` 显示进度。接口拒绝可恢复的请求时记为 `WARNING`，智能体进程、接口执行或隐藏回测失败时记为 `ERROR`。冻结后的验证复核和入库评估各有阶段标签。成功后输出带边框的结果表，按运行信息、隐藏回测及适用的参考因子指标分组。
+
+运行日志还保留执行前的 `run_python` 源码、异常堆栈和阶段耗时。文件权限为 `0600`，分享前请检查对话和数据内容。三个内置智能体的临时工作目录位于 `/dev/shm`，进程结束后清理。
 每轮使用独立的内存与结果 ID，后续在线数据可能变化。开发测试使用构造的小样例，正式实验没有 fixture 或本地行情回退路径。
 
 排查重试时，在本轮的 events.jsonl 中用 call 关联 tool_call（工具、脱敏参数、请求 ID 摘要、参数哈希）和 tool_result（状态和错误原因）。
@@ -196,3 +224,5 @@ await client.call_tool("search_research", {"source": "duckduckgo", "query": "招
 首次搜索返回结果句柄和分源状态，`ok` 可以对应零条，`partial`、`unavailable`、`timeout` 表示验证不完整、来源失败或超时。相同查询从 offset 0 重查可刷新列表，后续页沿用该次列表。句柄只在本次运行有效，读取使用同一版本，事件中记录截止时刻、版本和内容摘要值。跨运行的可用性取决于上游服务和原文件是否保留。
 
 2026-11-28 对样本股票通过 AKTools 逐只探测。新闻接口每只返回 10 条 2026 年资讯。研报接口在 2023–2024 年对浦发银行、招商银行、工商银行、平安银行、贵州茅台分别返回 5、44、19、41、225 条记录。这些数量统计的是带日期的研报链接，实际可读篇数取决于原 PDF 的可用性和文本提取结果。
+
+安装三个智能体后，同时设置 `QUANT_BENCH_HARNESS_TESTS=1` 与 `QUANT_BENCH_DOCKER_TESTS=1` 运行完整测试。原生客户端联调用固定行情及本地模拟模型服务，覆盖试评后冻结和直接冻结。

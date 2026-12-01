@@ -7,10 +7,14 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
-LEGACY_FACTOR_VERSIONS = ("factor-coverage-1-raw", "factor-coverage-1-hfq")
-FACTOR_VERSIONS = ("factor-coverage-2-raw", "factor-coverage-2-hfq")
+LEGACY_FACTOR_VERSIONS = ("factor-coverage-1-raw", "factor-coverage-1-hfq", "factor-coverage-2-raw", "factor-coverage-2-hfq")
+FACTOR_VERSIONS = ("factor-coverage-2.1-raw", "factor-coverage-2.1-hfq")
+LEGACY_LIBRARY_FACTOR_VERSIONS = ("factor-library-1-raw", "factor-library-1-hfq")
+LIBRARY_FACTOR_VERSIONS = ("factor-library-1.1-raw", "factor-library-1.1-hfq")
 FACTOR_PAIR_PERCENT = 100
 FACTOR_VALID_DAY_PERCENT = 90
+# Absolute tolerance in daily correlation units, shared by factor scoring and reporting.
+FACTOR_IR_STD_ATOL = 1e-10
 
 
 class Strict(BaseModel):
@@ -40,6 +44,8 @@ class Task(Strict):
     universe: list[str] = Field(min_length=3)
     train: tuple[date, date]
     validation: tuple[date, date]
+    admission: tuple[date, date] | None = None
+    factor_library_scope: Literal["research", "smoke"] = "research"
     test: tuple[date, date]
     signal_time: Literal["after_close_Asia/Shanghai"]
     horizon: Literal[1]
@@ -60,7 +66,18 @@ class Task(Strict):
     def evaluator_version(self):
         versions = {"prediction": ("prediction-bundle-1", "prediction-bundle-2"),
                     "factor": FACTOR_VERSIONS, "portfolio": ("portfolio-limits-1-raw", "portfolio-limits-1-hfq")}
+        if self.admission:
+            return LIBRARY_FACTOR_VERSIONS[int(self.research_price == "hfq")]
         return versions[self.kind][int(self.research_price == "hfq")]
+
+    def public_config(self):
+        return self.model_dump(mode="json", exclude={"test", "admission", "factor_library_scope"})
+
+    @property
+    def periods(self):
+        if self.admission:
+            return ("train", "validation", "admission", "test")
+        return ("train", "validation", "test")
 
     @property
     def research_deadline(self):
@@ -79,6 +96,11 @@ class Task(Strict):
         if not (self.train[0] < self.train[1] < self.validation[0] < self.validation[1]
                 < self.test[0] < self.test[1]):
             raise ValueError("periods must be strictly ordered and disjoint")
+        if self.admission and (self.kind != "factor" or not
+                self.validation[1] < self.admission[0] < self.admission[1] < self.test[0]):
+            raise ValueError("admission is a factor-only period between validation and test")
+        if self.factor_library_scope == "smoke" and not self.admission:
+            raise ValueError("smoke library scope requires admission")
         if len(set(self.universe)) != len(self.universe) or not all(
                 re.fullmatch(r"(sh|sz)[0-9]{6}", s) for s in self.universe):
             raise ValueError("expected distinct exchange-qualified stock codes")

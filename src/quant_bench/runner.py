@@ -4,6 +4,7 @@ import hashlib
 import tempfile
 import threading
 from pathlib import Path
+from .diagnostics import diagnostic_text
 from .contracts import CandidateError, DataConflict, DataUnavailable, MissingCapability
 from .data.policy import BARS, FIELDS
 from .data.session import PartitionUnavailable, Session
@@ -13,10 +14,13 @@ from .evaluation.prediction import score_bundle
 from .research.runtime import Research
 from .trace import TOOLS, request_summary, safe_error, request_tag
 from .report import Report, fingerprint
+from .factor_library import FactorLibrary
 
 
 class Run:
-    def __init__(self, task, skill, directory, *, progress=None):
+    def __init__(self, task, skill, directory, *, progress=None, factor_batch=None, library_dir=None, library_version=None):
+        if not task.admission and (factor_batch or library_version):
+            raise ValueError("factor batch/version requires a factor task with an admission period")
         self.task = task
         self.report = Report(directory, task, progress)
         self.session = Session(task, skill, self.report.event)
@@ -33,15 +37,21 @@ class Run:
         self.client_tokens = None
         self.conflict = None
         self.missing = None
+        self.agent_error = None
         self.failure_stage = None
         self.pending_data = {}
         code_root = Path(__file__).parent
         hashes = {str(p.relative_to(code_root)): hashlib.sha256(p.read_bytes()).hexdigest()
-                  for p in code_root.rglob("*") if p.suffix in {".py",".ts",".md"}}
+                  for p in code_root.rglob("*") if p.suffix in {".py",".ts",".mjs",".md"}}
         self.report.event("start", evaluator=task.evaluator_version, adjustment=task.model_dump(mode="json")["adjustment"],
                           alphabench_commit="31bb94b", pyqlib=importlib.metadata.version("pyqlib"), code_sha256=fingerprint(hashes),
                           akshare=importlib.metadata.version("akshare"),
                           aktools=importlib.metadata.version("aktools"))
+
+        self.library = (FactorLibrary(library_dir).join(task, self.report, factor_batch, library_version)
+                        if task.admission else None)
+        if self.library:
+            self.report.event("library_pinned", batch=self.library.batch, version=self.library.version)
 
     def dispatch(self, name, args, request_id, *, client_tokens=None):
         with self.lock:
@@ -78,7 +88,7 @@ class Run:
                 status = "internal_error"
             self.report.event("tool_result", call=call, status=status, replay=False,
                               error_type=type(exc).__name__, reason=safe_error(exc),
-                              operator_fields={"tool": tool, "failure": exc})
+                              operator_fields={"tool": tool, "failure": exc, "frozen": self.final is not None})
             raise
         details = {"reason": safe_error(CandidateError(answer["error"]))} if "error" in answer else {}
         status = answer.get("status", "ok")
@@ -127,6 +137,8 @@ class Run:
         return answer
 
     def action(self, name, args):
+        if name == "list_reference_factors" and self.library:
+            return self.library.listing(**args)
         if name in {"search_research", "read_research"}:
             if not self.materials:
                 raise CandidateError("research source disabled")
@@ -170,6 +182,8 @@ class Run:
             if not valid:
                 raise CandidateError("missing or oversized submission")
             self.report.write("submissions/final.json", {"source": source})
+            if self.library:
+                self.library.freeze(source)
             self.final = source
             self.report.event("frozen", sha256=fingerprint(source))
             return {"status": "frozen"}
@@ -178,7 +192,7 @@ class Run:
             if not valid:
                 raise CandidateError("missing or oversized candidate")
             self.report.notify("validating", candidate=index)
-            metrics = evaluate(self.task, self.session, source, "validation")
+            metrics = self.score(source, "validation")
             answer = {"status": "ok", "metrics": metrics}
         except CandidateError as exc:
             answer = {"status": "invalid_candidate", "error": str(exc)}
@@ -232,24 +246,47 @@ class Run:
         self.report.event("trial", **answer, sha256=digest)
         return answer
 
+    def score(self, source, stage):
+        if self.library:
+            return self.library.score(self.task, self.session, source, stage)
+        return evaluate(self.task, self.session, source, stage)
+
     def close(self):
+        if self.library:
+            self.library.close()
         if self.research:
             self.research.close()
+
+    def record_agent_error(self, reason):
+        detail = diagnostic_text(reason)
+        self.report.notify("agent_io", kind="interrupted", text=detail)
+        self.agent_error = detail
+        self.report.event("agent_error", error=self.agent_error)
 
     def finish(self, agent_status, usage=None, *, usage_source=None):
         with self.lock:
             if self.result is None:
-                self.result = self._finish(agent_status, usage, usage_source)
+                try:
+                    self.result = self._finish(agent_status, usage, usage_source)
+                finally:
+                    if self.library:
+                        self.library.close()
             return self.result
 
     def _finish(self, agent_status, usage, usage_source):
-        self.close()
+        if self.research:
+            self.research.close()
         if self.client_tokens is not None:
             usage, usage_source = self.client_tokens, "mcp_client"
         result = {"evaluator": self.task.evaluator_version, "task_id": self.task.id,
                   "adjustment": self.task.model_dump(mode="json")["adjustment"], "agent": agent_status, "trial_count": len(self.trials), "usage": usage,
                   "usage_source": (usage_source or "caller") if usage is not None else None,
                   "submitted": self.final is not None, "scoring_status": "not_started"}
+        if getattr(self, "harness", None):
+            result["harness"] = self.harness
+        if self.library:
+            result.update(library_version=self.library.version, factor_batch=self.library.batch,
+                          publication=str(self.library.slot.parent.parent / "publication.json"))
         if self.final is not None:
             result["final"] = "submissions/final.json"
             if self.research:
@@ -261,6 +298,22 @@ class Run:
         elif self.missing:
             result.update(status="data_unavailable", error=self.missing, failure_stage=self.failure_stage)
         elif self.final is not None:
+            if self.library:
+                # Private post-freeze evidence. Publication rechecks the entire batch on one sample.
+                screening = {}
+                for stage in ("validation", "admission"):
+                    self.report.notify("screening", stage=stage)
+                    try:
+                        screening[stage] = self.score(self.final, stage)
+                    except (CandidateError, DataUnavailable) as exc:
+                        screening[stage] = {"status": "unavailable", "error": str(exc)}
+                        self.report.notify("screening_error", stage=stage, failure=exc)
+                    except Exception as exc:
+                        screening[stage] = {"status": "infrastructure_failure", "error": type(exc).__name__}
+                        self.report.event("screening_error", stage=stage, error_type=type(exc).__name__,
+                                          operator_fields={"failure": exc})
+                self.report.write("factor-screening.json", screening)
+                result["factor_screening"] = "factor-screening.json"
             self.report.notify("hidden")
             try:
                 if self.research:
@@ -270,7 +323,7 @@ class Run:
                     if self.task.prediction_inputs == "alpha158":
                         result["primary_metric"] = "mse"
                 else:
-                    metrics = evaluate(self.task, self.session, self.final, "test")
+                    metrics = self.score(self.final, "test")
                 result.update(status="scored", metrics=metrics, scoring_status="scored")
             except (CandidateError, DataUnavailable) as exc:
                 status = "invalid_candidate" if isinstance(exc, CandidateError) else "data_unavailable"
@@ -279,7 +332,7 @@ class Run:
                 result.update(status=status, error=str(exc), scoring_status="failed", failure_stage="hidden_scoring")
                 self.report.event("scoring_error", status=status, error_type=type(exc).__name__, operator_fields={"failure":exc})
             except Exception as exc:
-                result.update(status="infrastructure_failure", error=type(exc).__name__, scoring_status="failed",
+                result.update(status="infrastructure_failure", error=f"{type(exc).__name__}: {exc}", scoring_status="failed",
                               failure_stage="hidden_scoring")
                 self.report.event("scoring_error", status="infrastructure_failure", error_type=type(exc).__name__, operator_fields={"failure":exc})
         else:
@@ -292,6 +345,13 @@ class Run:
                 result.update(status="data_unavailable", error=error, failure_stage=stage, failure_tool=tool, failure_call=call)
             else:
                 result["status"] = "no_submission" if agent_status == "completed" else agent_status
+        if self.agent_error:
+            if result["status"] in {agent_status, "no_submission"} and not result.get("error"):
+                result.update(error=self.agent_error, failure_stage="research")
+            else:
+                result["agent_error"] = self.agent_error
+        if result.get("error"):
+            result["error"] = diagnostic_text(result["error"])
         result["seconds"] = round(time.monotonic()-self.started, 3)
         self.report.write("result.json",result)
         return result

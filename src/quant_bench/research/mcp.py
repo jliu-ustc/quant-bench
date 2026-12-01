@@ -2,31 +2,48 @@
 import asyncio
 import json
 import time
+from contextvars import ContextVar
 from typing import Annotated
 from pydantic import Field
 from quant_bench.data.policy import BarField
 from quant_bench.data.research_material import research_guidance
 from mcp.server.mcpserver import Context, MCPServer
-from mcp.server.mcpserver.exceptions import ToolError
+from mcp.types import CallToolResult, TextContent
 
-from quant_bench.contracts import CandidateError, DataUnavailable
+from quant_bench.contracts import DataUnavailable
 from .protocol import instructions
 
 
-def serve(run):
-    public = run.task.model_dump(mode="json", exclude={"test"})
+connection_id = ContextVar("mcp_connection_id", default="stdio")
+
+
+def build_server(run, *, on_freeze=None, skill_file=None):
+    public = run.task.public_config()
     guidance = instructions(run.task)
     if run.materials:
         guidance += "\n" + research_guidance(run.task.research_sources)
+    if skill_file and run.task.prediction_inputs != "alpha158":
+        from pathlib import Path
+        guidance += "\n" + Path(skill_file).read_text(encoding="utf-8")
     server = MCPServer("quant-bench", instructions=guidance + "\n" + json.dumps(public, ensure_ascii=False))
-    final_score = None
 
     async def dispatch(ctx, name, args, request_id, *, client_tokens=None):
-        key = ("client:" + request_id) if request_id is not None else ("mcp:" + str(ctx.request_id))
+        key = ("client:" + request_id) if request_id is not None else (f"mcp:{connection_id.get()}:{ctx.request_id}")
+        def log(kind, text):
+            if getattr(run, "harness", None) == "mcp":
+                run.report.notify("agent_io", kind=kind, name=name, id=key, text=text)
+
+        log("call", json.dumps(args, ensure_ascii=False))
         try:
-            return await asyncio.to_thread(run.dispatch, name, args, key, client_tokens=client_tokens)
-        except (CandidateError, DataUnavailable, TimeoutError) as exc:
-            raise ToolError(str(exc)) from exc
+            result = await asyncio.to_thread(run.dispatch, name, args, key, client_tokens=client_tokens)
+        except (ValueError, KeyError, TypeError, DataUnavailable, TimeoutError) as exc:
+            log("error", str(exc))
+            # Run already recorded this rejection. Return the same MCP error directly
+            # so the SDK does not emit a second diagnostic for this call.
+            return CallToolResult(is_error=True, content=[TextContent(
+                type="text", text=f"Error executing tool {name}: {exc}")])
+        log("result", json.dumps(result, ensure_ascii=False))
+        return result
 
     if run.materials:
         @server.tool()
@@ -42,22 +59,14 @@ def serve(run):
             """Read a page from the exact version returned by search_research."""
             return await dispatch(ctx, "read_research", dict(result_id=result_id, offset=offset, part=part, as_of=as_of), request_id)
 
-    if run.research:
+    if run.task.admission:
         @server.tool()
-        async def run_python(source: str, ctx: Context, request_id: str | None = None) -> dict:
-            """Run Python in this task's private training container."""
-            return await dispatch(ctx, "run_python", {"source": source}, request_id)
+        async def list_reference_factors(ctx: Context, offset: int = 0, limit: int = 20,
+                                         request_id: str | None = None) -> dict:
+            """List formulas in this run's fixed reference library. Pagination starts at zero."""
+            return await dispatch(ctx, "list_reference_factors", dict(offset=offset, limit=limit), request_id)
 
-        @server.tool()
-        async def trial(bundle_dir: str, ctx: Context, request_id: str | None = None) -> dict:
-            """Validate a snapshot of a /work-relative inference bundle."""
-            return await dispatch(ctx, "trial", {"bundle_dir": bundle_dir}, request_id)
-
-        @server.tool()
-        async def submit_final(candidate: int, ctx: Context, request_id: str | None = None) -> dict:
-            """Freeze one successful official candidate."""
-            return await freeze(ctx, {"candidate": candidate}, request_id)
-    else:
+    if run.task.prediction_inputs != "alpha158":
         @server.tool()
         async def search_interfaces(keyword: str, ctx: Context, request_id: str | None = None) -> dict:
             """List matching market data interfaces for this task."""
@@ -86,6 +95,23 @@ def serve(run):
             """Query training bars. The date is returned automatically; do not include date in columns."""
             return await dispatch(ctx, "get_data", dict(symbol=symbol, start=start, end=end, columns=columns), request_id)
 
+
+    if run.research:
+        @server.tool()
+        async def run_python(source: str, ctx: Context, request_id: str | None = None) -> dict:
+            """Run Python in this task's private training container."""
+            return await dispatch(ctx, "run_python", {"source": source}, request_id)
+
+        @server.tool()
+        async def trial(bundle_dir: str, ctx: Context, request_id: str | None = None) -> dict:
+            """Validate a snapshot of a /work-relative inference bundle."""
+            return await dispatch(ctx, "trial", {"bundle_dir": bundle_dir}, request_id)
+
+        @server.tool()
+        async def submit_final(candidate: int, ctx: Context, request_id: str | None = None) -> dict:
+            """Freeze one successful official candidate."""
+            return await freeze(ctx, {"candidate": candidate}, request_id)
+    else:
         @server.tool()
         async def trial(source: str, ctx: Context, request_id: str | None = None) -> dict:
             """Validate a factor expression or portfolio weights function."""
@@ -99,17 +125,29 @@ def serve(run):
             return await freeze(ctx, args, request_id)
 
     async def freeze(ctx, args, request_id):
-        nonlocal final_score
         # The host receives provider usage; the model only supplies a candidate.
         meta = ctx.request_context.meta or {}
         tokens = meta.get("quant-bench/total_tokens")
         receipt = await dispatch(ctx, "submit_final", args, request_id,
                                  client_tokens=tokens)
+        if on_freeze and not isinstance(receipt, CallToolResult):
+            await on_freeze()
+        return receipt
+
+    return server
+
+
+def serve(run, *, skill_file=None):
+    final_score = None
+
+    async def score():
+        nonlocal final_score
         if final_score is None:
             final_score = asyncio.create_task(asyncio.to_thread(run.finish,"completed"))
         # A stdio client may terminate its server immediately after the receipt.
         await asyncio.shield(final_score)
-        return receipt
+
+    server = build_server(run, on_freeze=score, skill_file=skill_file)
 
     async def session():
         try:

@@ -1,0 +1,26 @@
+[
+  {
+    "name": "Five-day reversal",
+    "source": "1 - $close / (Ref($close, 5) + 0.000001)"
+  },
+  {
+    "name": "Twenty-day momentum",
+    "source": "$close / (Ref($close, 20) + 0.000001) - 1"
+  },
+  {
+    "name": "Twenty-day return volatility",
+    "source": "Std($close / (Ref($close, 1) + 0.000001) - 1, 20)"
+  },
+  {
+    "name": "Relative trading volume",
+    "source": "$volume / (Mean($volume, 20) + 0.000001)"
+  },
+  {
+    "name": "Open-to-close return",
+    "source": "($close - $open) / ($open + 0.000001)"
+  },
+  {
+    "name": "Close location in daily range",
+    "source": "($close - $low) / ($high - $low + 0.000001)"
+  }
+]

@@ -62,14 +62,18 @@ def parse(node):
     raise CandidateError("unknown field, operator or unsupported syntax")
 
 
-def formula(source, panel):
+def syntax_tree(source):
     if len(source) > 512 or "_" in source:
         raise CandidateError("invalid formula length or field")
     try:
-        tree = ast.parse(re.sub(r"\$([a-z]+)", r"field_\1", source), mode="eval")
+        tree = ast.parse(re.sub(r"\$([a-z]+)", r"field_\1", source.strip()), mode="eval")
     except SyntaxError as exc:
         raise CandidateError("invalid formula syntax") from exc
-    expr = parse(tree.body)
+    return tree.body
+
+
+def formula(source, panel):
+    expr = parse(syntax_tree(source))
     results = {}
     for symbol, bars in panel.groupby(level="symbol"):
         frame = bars.droplevel("symbol")

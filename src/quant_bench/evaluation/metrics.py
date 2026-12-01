@@ -1,7 +1,7 @@
 import math
 import numpy as np
 import pandas as pd
-from quant_bench.contracts import CandidateError, FACTOR_PAIR_PERCENT, FACTOR_VALID_DAY_PERCENT
+from quant_bench.contracts import CandidateError, FACTOR_IR_STD_ATOL, FACTOR_PAIR_PERCENT, FACTOR_VALID_DAY_PERCENT
 
 
 def next_close_returns(prices):
@@ -41,26 +41,31 @@ def performance(nav, turnovers):
 
 
 # AlphaBench 31bb94b, ffo/data/worker/factors_performance_test.py (MIT).
-def _ir(mean_val: float, std_val: float) -> float:
-    if std_val is None or not np.isfinite(std_val) or std_val <= 0:
+def _ir(mean_val: float, std_val: float, std_atol: float) -> float:
+    if std_val is None or not np.isfinite(std_val) or std_val <= std_atol:
         return float(0)
     return float(mean_val / std_val)
 
 
 def summarize_ic_rankic(
-    ic_daily: pd.Series, rankic_daily: pd.Series
-) -> dict[str, float]:
+    ic_daily: pd.Series, rankic_daily: pd.Series, *, legacy_ir: bool = False
+) -> dict[str, float | int | None]:
     ic_mean = float(ic_daily.mean()) if len(ic_daily) else float(0)
     ic_std = float(ic_daily.std(ddof=1)) if len(ic_daily) > 1 else float(0)
     rankic_mean = float(rankic_daily.mean()) if len(rankic_daily) else float(0)
     rankic_std = float(rankic_daily.std(ddof=1)) if len(rankic_daily) > 1 else float(0)
-    return {
+    std_atol = 0.0 if legacy_ir else FACTOR_IR_STD_ATOL
+    summary = {
         "ic": ic_mean,
-        "icir": _ir(ic_mean, ic_std),
+        "icir": _ir(ic_mean, ic_std, std_atol),
         "rank_ic": rankic_mean,
-        "rank_icir": _ir(rankic_mean, rankic_std),
+        "rank_icir": _ir(rankic_mean, rankic_std, std_atol),
         "n_dates": int(len(ic_daily.index.unique())),
     }
+    if not legacy_ir:
+        summary["ic_daily_std"] = ic_std if len(ic_daily) > 1 else None
+        summary["rank_ic_daily_std"] = rankic_std if len(rankic_daily) > 1 else None
+    return summary
 
 
 def _daily_turnover(scores: pd.DataFrame) -> pd.Series:
@@ -92,7 +97,7 @@ def _daily_turnover(scores: pd.DataFrame) -> pd.Series:
     return pd.Series(turnovers, dtype=float)
 
 
-def factor_metrics(scores, labels):
+def factor_metrics(scores, labels, *, legacy_ir=False):
     labels = labels.where(np.isfinite(labels))
     scores = scores.reindex_like(labels).replace([np.inf, -np.inf], np.nan)
     required = labels.notna()
@@ -126,7 +131,9 @@ def factor_metrics(scores, labels):
         eligibility = "ineligible" if reasons else "eligible"
 
     empty = dict.fromkeys(("ic", "icir", "rank_ic", "rank_icir"))
-    summary = (summarize_ic_rankic(pd.Series(ic), pd.Series(rank_ic)) if valid_days else empty)
+    if not legacy_ir:
+        empty.update(ic_daily_std=None, rank_ic_daily_std=None)
+    summary = summarize_ic_rankic(pd.Series(ic), pd.Series(rank_ic), legacy_ir=legacy_ir) if valid_days else empty
     result = {key: summary[key] if eligibility == "eligible" else None for key in empty}
     if eligibility == "ineligible" and valid_days:
         result["diagnostics"] = {key: summary[key] for key in ("ic", "rank_ic")}

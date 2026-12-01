@@ -4,7 +4,10 @@ import time
 import uuid
 from pathlib import Path
 
-from quant_bench.contracts import FACTOR_VERSIONS, LEGACY_FACTOR_VERSIONS
+from quant_bench.contracts import (FACTOR_VERSIONS, LEGACY_FACTOR_VERSIONS, LEGACY_LIBRARY_FACTOR_VERSIONS,
+                                   LIBRARY_FACTOR_VERSIONS)
+
+LIBRARY_SCORE_VERSIONS = LEGACY_LIBRARY_FACTOR_VERSIONS + LIBRARY_FACTOR_VERSIONS
 
 
 def encoded(value):
@@ -41,10 +44,16 @@ def summarize_usage(directory, *, include_scores=False):
                             version = item.get("evaluator")
                             break
             if task and version:
-                group = scores.setdefault(task, {}).setdefault(version, {"runs": 0, "metrics": {}})
+                versions = scores.setdefault(task, {})
+                if version in LIBRARY_SCORE_VERSIONS:
+                    versions = versions.setdefault(version, {}).setdefault("by_library_version", {})
+                    group_key = result["library_version"]
+                else:
+                    group_key = version
+                group = versions.setdefault(group_key, {"runs": 0, "metrics": {}})
                 group["runs"] += 1
                 metrics = result.get("metrics", {})
-                if version in FACTOR_VERSIONS + LEGACY_FACTOR_VERSIONS:
+                if version in FACTOR_VERSIONS + LEGACY_FACTOR_VERSIONS + LIBRARY_SCORE_VERSIONS:
                     counts = group.setdefault("eligibility", {"eligible": 0, "ineligible": 0, "not_evaluable": 0})
                     status = metrics.get("eligibility")
                     if status not in ("eligible", "ineligible", "not_evaluable"):
@@ -82,9 +91,11 @@ def summarize_usage(directory, *, include_scores=False):
 
     if include_scores:
         for versions in scores.values():
-            for group in versions.values():
-                for metric in group["metrics"].values():
-                    metric["mean"] = metric.pop("sum") / metric["runs"]
+            for version_group in versions.values():
+                groups = version_group.get("by_library_version", {"legacy": version_group})
+                for group in groups.values():
+                    for metric in group["metrics"].values():
+                        metric["mean"] = metric.pop("sum") / metric["runs"]
         summary.update(scores_by_task_and_evaluator=scores, scored_runs_without_version_or_task=unversioned)
     return summary
 
@@ -92,7 +103,7 @@ def summarize_usage(directory, *, include_scores=False):
 class Report:
     def __init__(self, directory, task, progress=None):
         self.progress = progress
-        self.path = Path(directory) / f"{task.kind}_{uuid.uuid4().hex}"
+        self.path = Path(directory).resolve() / f"{task.kind}_{uuid.uuid4().hex}"
         self.path.mkdir(parents=True, mode=0o700)
         (self.path / "submissions").mkdir()
         self.write("task.json", task.model_dump(mode="json"))

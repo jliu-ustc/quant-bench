@@ -9,7 +9,7 @@ from qlib.data import D
 
 from quant_bench.contracts import Trading
 from quant_bench.evaluation.factor import formula
-from quant_bench.evaluation.metrics import factor_metrics
+from quant_bench.evaluation.metrics import factor_metrics, summarize_ic_rankic
 from quant_bench.evaluation.portfolio import score
 from quant_bench.report import encoded, summarize_usage
 
@@ -23,6 +23,18 @@ class MigrationTests(unittest.TestCase):
             for scale in [1., 2.]:
                 scores = formula("Mean($close, 3) + Ref($close, 1)", panel * scale)
                 np.testing.assert_allclose(scores.iloc[:, 0], np.array([np.nan, 7., 14/3, 4.]) * scale)
+
+    def test_ir_near_zero_and_resolved_variation(self):
+        near_constant = pd.Series([-.5 - 1e-12, -.5 + 1e-12])
+        varying = pd.Series([.5 - 1e-8, .5 + 1e-8])
+        result = summarize_ic_rankic(near_constant, varying)
+        self.assertLess(result["ic_daily_std"], 1e-10)
+        self.assertEqual(result["icir"], 0)
+        self.assertEqual(result["rank_icir"], varying.mean() / varying.std(ddof=1))
+        one_day = summarize_ic_rankic(varying[:1], near_constant[:1])
+        self.assertIsNone(one_day["ic_daily_std"])
+        self.assertIsNone(one_day["rank_ic_daily_std"])
+        self.assertEqual((one_day["icir"], one_day["rank_icir"]), (0, 0))
 
     def test_ffo_summary(self):
         labels = pd.DataFrame([[1, 2, 3, 4, 5]] * 4, dtype=float)
