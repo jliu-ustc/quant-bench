@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+[project]
+name = "quant-bench"
+version = "0.1.0"
+requires-python = ">=3.11.5"
+dependencies = ["pyqlib==0.9.7", "aktools==0.1.12", "requests", "urllib3>=2,<3", "beautifulsoup4", "pypdf>=5", "openreview-py>=2.9.4,<3", "mcp>=2.3,<3", "pandas>=2.1", "numpy", "scipy","pyyaml","pydantic>=2.7"]
+[project.scripts]
+quant-bench = "quant_bench.cli:main"
+[tool.setuptools.packages.find]
+where = ["src"]
+[tool.setuptools.package-data]
+"quant_bench.agent" = ["*.ts", "skills/*/SKILL.md"]
+"quant_bench.research" = ["Dockerfile"]
+
+"quant_bench.data.papers" = ["LICENSE"]

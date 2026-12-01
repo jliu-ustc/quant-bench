@@ -1,0 +1,10 @@
+runs/
+logs/
+.venv/
+*.egg-info/
+__pycache__/
+.pytest_cache/
+build/
+*.log
+.env
+.env.*

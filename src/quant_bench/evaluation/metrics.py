@@ -1,0 +1,138 @@
+import math
+import numpy as np
+import pandas as pd
+from quant_bench.contracts import CandidateError, FACTOR_PAIR_PERCENT, FACTOR_VALID_DAY_PERCENT
+
+
+def next_close_returns(prices):
+    """Prices are a date-by-symbol matrix restricted to one label period."""
+    return prices.shift(-1) / prices - 1
+
+
+def rank_metrics(pred, target, *, allow_undefined=False):
+    pred, target = pred.align(target)
+    scores = []
+    pairs = 0
+    for day in target.index:
+        rows = pd.concat([pred.loc[day], target.loc[day]], axis=1).replace([np.inf, -np.inf], np.nan).dropna()
+        pairs += len(rows)
+        if len(rows) >= 3 and rows.nunique().min() > 1:
+            scores.append(rows.iloc[:, 0].rank().corr(rows.iloc[:, 1].rank()))
+    if not scores and allow_undefined and pairs:
+        return {"rank_ic": None, "rank_icir": None, "valid_days": 0, "pairs": pairs,
+                "eligible_pairs": int(target.notna().sum().sum())}
+    if not scores:
+        raise CandidateError("no valid cross-sectional ranks")
+    mean = float(np.mean(scores))
+    sd = float(np.std(scores, ddof=1)) if len(scores) > 1 else 0
+    return {"rank_ic": mean, "rank_icir": mean/sd if sd > 0 else None, "valid_days": len(scores),
+            "pairs": pairs, "eligible_pairs": int(target.notna().sum().sum())}
+
+
+def performance(nav, turnovers):
+    values = np.array(nav, dtype=float)
+    rets = values[1:] / values[:-1] - 1
+    arr = (values[-1] / values[0]) ** (252 / len(rets)) - 1
+    dd = float(np.max(1 - values / np.maximum.accumulate(values)))
+    sd = rets.std(ddof=1) if len(rets) > 1 else 0
+    return {"arr": float(arr), "sr": float(math.sqrt(252)*rets.mean()/sd) if sd > 0 else None,
+            "mdd": dd, "cr": float(arr/dd) if dd else None, "mean_turnover": float(np.mean(turnovers)),
+            "sessions": len(rets)}
+
+
+# AlphaBench 31bb94b, ffo/data/worker/factors_performance_test.py (MIT).
+def _ir(mean_val: float, std_val: float) -> float:
+    if std_val is None or not np.isfinite(std_val) or std_val <= 0:
+        return float(0)
+    return float(mean_val / std_val)
+
+
+def summarize_ic_rankic(
+    ic_daily: pd.Series, rankic_daily: pd.Series
+) -> dict[str, float]:
+    ic_mean = float(ic_daily.mean()) if len(ic_daily) else float(0)
+    ic_std = float(ic_daily.std(ddof=1)) if len(ic_daily) > 1 else float(0)
+    rankic_mean = float(rankic_daily.mean()) if len(rankic_daily) else float(0)
+    rankic_std = float(rankic_daily.std(ddof=1)) if len(rankic_daily) > 1 else float(0)
+    return {
+        "ic": ic_mean,
+        "icir": _ir(ic_mean, ic_std),
+        "rank_ic": rankic_mean,
+        "rank_icir": _ir(rankic_mean, rankic_std),
+        "n_dates": int(len(ic_daily.index.unique())),
+    }
+
+
+def _daily_turnover(scores: pd.DataFrame) -> pd.Series:
+    """Return 1 - Spearman rho for comparable adjacent rows of a session-indexed panel.
+
+    Rows (including empty sessions) define adjacency after sorting by date.
+    Scores must already have nonfinite values masked. Each pair needs at least
+    five common scores and nonconstant ranks on both sides.
+    """
+    turnovers = {}
+    prev = None
+    for date, curr in scores.sort_index().iterrows():
+        if prev is not None:
+            common = curr.notna() & prev.notna()
+            if common.sum() >= 5:
+                c = curr[common].rank()
+                p = prev[common].rank()
+                if c.nunique() > 1 and p.nunique() > 1:
+                    if c.equals(p):
+                        turnovers[date] = 0.0
+                    elif c.equals(len(p) + 1 - p):
+                        turnovers[date] = 2.0
+                    else:
+                        rho = c.corr(p)
+                        if np.isfinite(rho):
+                            turnovers[date] = 1.0 - float(np.clip(rho, -1.0, 1.0))
+        prev = curr
+
+    return pd.Series(turnovers, dtype=float)
+
+
+def factor_metrics(scores, labels):
+    labels = labels.where(np.isfinite(labels))
+    scores = scores.reindex_like(labels).replace([np.inf, -np.inf], np.nan)
+    required = labels.notna()
+    answered = required & scores.notna()
+    eligible_pairs = int(required.sum().sum())
+    pairs = int(answered.sum().sum())
+    market_days = labels.nunique(axis=1) >= 2
+    eligible_days = int(market_days.sum())
+
+    # Rank complete cross-sections only, even for diagnostics.
+    ranked = scores.where(required)
+    complete = ~(required & ~answered).any(axis=1)
+    days = market_days & complete & (ranked.nunique(axis=1) >= 2)
+    ic, rank_ic = {}, {}
+    for day in labels.index[days]:
+        x = ranked.loc[day, required.loc[day]]
+        y = labels.loc[day, required.loc[day]]
+        ic[day] = x.corr(y)
+        rank_ic[day] = x.rank().corr(y.rank())
+    valid_days = len(rank_ic)
+
+    reasons = []
+    if not eligible_days:
+        eligibility = "not_evaluable"
+        reasons.append("no_eligible_days")
+    else:
+        if 100 * pairs < FACTOR_PAIR_PERCENT * eligible_pairs:
+            reasons.append("missing_scores")
+        if 100 * valid_days < FACTOR_VALID_DAY_PERCENT * eligible_days:
+            reasons.append("insufficient_valid_days")
+        eligibility = "ineligible" if reasons else "eligible"
+
+    empty = dict.fromkeys(("ic", "icir", "rank_ic", "rank_icir"))
+    summary = (summarize_ic_rankic(pd.Series(ic), pd.Series(rank_ic)) if valid_days else empty)
+    result = {key: summary[key] if eligibility == "eligible" else None for key in empty}
+    if eligibility == "ineligible" and valid_days:
+        result["diagnostics"] = {key: summary[key] for key in ("ic", "rank_ic")}
+    turnover = _daily_turnover(scores)
+    result.update(eligibility=eligibility, reasons=reasons, pairs=pairs, eligible_pairs=eligible_pairs,
+                  n_dates=int(answered.any(axis=1).sum()), valid_days=valid_days, eligible_days=eligible_days,
+                  factor_rank_turnover=float(turnover.mean()) if len(turnover) else None,
+                  factor_rank_turnover_pairs=len(turnover))
+    return result

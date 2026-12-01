@@ -1,0 +1,14 @@
+version: 1
+id: prediction_alpha158_cn_001
+prediction_inputs: alpha158
+kind: prediction
+objective: Train a model on the supplied Alpha158 factor history and submit an inference bundle that predicts each stock's next trading day close-to-close return. The primary metric is mean squared error (MSE) on the hidden test set.
+universe: [sh600000, sh600036, sh601398, sz000001, sh600519]
+train: [2023-01-01, 2023-12-31]
+validation: [2024-01-01, 2024-06-30]
+test: [2024-07-01, 2024-12-31]
+signal_time: after_close_Asia/Shanghai
+horizon: 1
+adjustment: {research: hfq}
+max_trials: 5
+timeout_seconds: 5000
