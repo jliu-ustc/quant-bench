@@ -110,6 +110,7 @@ def summarize(job):
                 "harbor_exception": exception_type,
                 "task_id": bench.get("task_id") or Path((config.get("task") or {}).get("path") or "").name or None,
                 "snapshot_sha256": bench.get("snapshot_sha256"),
+                "evaluator": bench.get("evaluator"),
                 "rules_sha256": bench.get("rules_sha256"),
                 "wfo_penalty": bench.get("wfo_penalty"),
                 "primary_metric": bench.get("primary_metric"),

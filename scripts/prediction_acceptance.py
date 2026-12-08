@@ -69,7 +69,8 @@ def check(root, m, number, store, selected, image):
             bundle.chmod(0o755)
             metrics = score_bundle(t, ses, bundle, image, "test", t.grading_seconds, output=out)
             assert abs(metrics["delta_rank_ic"]) < 1e-6, metrics
-            row = dict(task_id=t.id, snapshot_sha256=store.snapshot_sha256, rules_sha256=rules_digest(t),
+            row = dict(task_id=t.id, evaluator=t.evaluator_version,
+                       snapshot_sha256=store.snapshot_sha256, rules_sha256=rules_digest(t),
                        metrics=metrics, seconds=time.monotonic()-then, primary_metric="rank_ic", status="scored")
             store_json(out / "result.json", row)
             print(t.id, metrics["rank_ic"], row["seconds"], flush=True)

@@ -73,6 +73,27 @@ class WalkForwardTests(unittest.TestCase):
             self.assertIsNone(aggregate(invalid)[0]["score"])
         self.assertEqual(len(aggregate(rows + [dict(r,model="b") for r in rows])), 2)
 
+    def test_forecast_requires_one_recorded_rules_digest(self):
+        rows = [dict(task_id=f"custom_wf{i}", evaluator="prediction-transfer-v1", status="scored",
+                     primary_metric="rank_ic", rules_sha256="version-a", metrics={"rank_ic": 0.1 * i})
+                for i in (1, 2, 3)]
+        self.assertAlmostEqual(aggregate(rows)[0]["score"], 0.2)
+        for digests in (["a", "b", "a"], ["a", None, "a"], [None] * 3, [""] * 3):
+            with self.subTest(digests=digests):
+                changed = [dict(r, rules_sha256=d) for r, d in zip(rows, digests)]
+                result = aggregate(changed)[0]
+                self.assertEqual(result["status"], "no_valid_score")
+                self.assertIsNone(result["score"])
+                self.assertEqual(result["quarters"], [r["metrics"]["rank_ic"] for r in rows])
+
+        # Historical exports may contain only the primary metric and the digest.
+        archived = [dict(r, evaluator=None, rules_sha256=str(i)) for i, r in enumerate(rows)]
+        self.assertIsNone(aggregate(archived)[0]["score"])
+        for evaluator in (None, "rank-mining-v2"):
+            mining = [dict(r, evaluator=evaluator, metrics=dict(r["metrics"], residual_variance_ratio=0.4))
+                      for r in archived]
+            self.assertAlmostEqual(aggregate(mining)[0]["score"], 0.2)
+
     def test_six_groups_one_penalty(self):
         key = "robust_incremental_ic"
         rows = [dict(task_id=f"hard_wf{i}", status="scored", primary_metric=key, wfo_penalty=.5,

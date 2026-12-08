@@ -54,6 +54,18 @@ def expand(task, *, fixed=False):
     return result
 
 
+def _versioned_forecast(row):
+    evaluator = row.get("evaluator")
+    if evaluator:
+        return evaluator.startswith("prediction-transfer-")
+    # Older exports omit the evaluator. Mining records include residual variance
+    # and hash their per-quarter dates, whereas forecast rules span all quarters.
+    metrics = row.get("metrics") or {}
+    return "ridge_rank_ic" in metrics or (
+        row.get("rules_sha256") is not None and "residual_variance_ratio" not in metrics
+    )
+
+
 def aggregate(rows):
     """Accept only complete, non-duplicated trios sharing metric and data version."""
     groups = defaultdict(list)
@@ -76,8 +88,11 @@ def aggregate(rows):
                      and type(value) in (int, float) and math.isfinite(value))
             values.append(value if valid else None)
         same_data = len({r.get("snapshot_sha256") for _, r in items}) == 1
-        same_execution = key != "portfolio_utility" or len({r.get("rules_sha256") for _, r in items}) == 1
-        score = fmean(values) if same_data and same_execution and None not in values else None
+        rules = {r.get("rules_sha256") for _, r in items}
+        same_rules = key != "portfolio_utility" or len(rules) == 1
+        if key == "rank_ic" and any(_versioned_forecast(r) for _, r in items):
+            same_rules = len(rules) == 1 and all(isinstance(digest, str) and digest.strip() for digest in rules)
+        score = fmean(values) if same_data and same_rules and None not in values else None
         # Retain the original hard rule. Applying a separate penalty per quarter
         # would omit between-quarter instability, even for identical submissions.
         if key == "robust_incremental_ic" and score is not None:

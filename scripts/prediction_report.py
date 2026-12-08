@@ -5,6 +5,8 @@ import csv
 import json
 from statistics import fmean
 
+from quant_bench.walk_forward import aggregate
+
 
 def write(path, rows):
     with path.open("w",newline="") as f:
@@ -15,15 +17,17 @@ def write(path, rows):
 
 def report(root):
     runs,controls=[],[]
+    folds = []
     for file in sorted(root.glob("??[123]/prediction_*/result.json")):
         item=json.loads(file.read_text())
         assert item["status"]=="scored"
+        folds.append(item)
         m=item["metrics"]
         runs.append(dict(task=item["task_id"],seconds=item["seconds"],rank_ic=m["rank_ic"],
                          rank_icir=m["rank_icir"],positive_ic_rate=m["positive_ic_rate"],
                          mse=m["mse"],rmse_bps=m["rmse_bps"],valid_days=m["valid_days"],
                          delta_rank_ic=m["delta_rank_ic"],seen=m.get("seen",{}).get("rank_ic"),
-                         gap=m.get("generalization_gap"),snapshot=item["snapshot_sha256"],rules=item["rules_sha256"]))
+                         gap=m.get("generalization_gap"),snapshot=item["snapshot_sha256"],rules=item.get("rules_sha256")))
     for file in sorted(root.glob("??[123]/controls-*-cpu.json")):
         item=json.loads(file.read_text())
         scores=item.pop("scores")
@@ -34,10 +38,9 @@ def report(root):
     write(root/"windows.csv",runs)
     write(root/"controls.csv",controls)
     tasks=[]
-    for task in sorted({r["task"].rsplit("_wf",1)[0] for r in runs}):
-        values=[r["rank_ic"] for r in runs if r["task"].startswith(task+"_wf")]
-        assert len(values)==3
-        tasks.append(dict(task=task,q3=values[0],q4=values[1],q1=values[2],mean=fmean(values)))
+    for group in sorted(aggregate(folds), key=lambda g: g["task_id"]):
+        q3, q4, q1 = group["quarters"]
+        tasks.append(dict(task=group["task_id"], q3=q3, q4=q4, q1=q1, mean=group["score"]))
     write(root/"tasks.csv",tasks)
     summary=[]
     for name in sorted({r["model"] for r in controls}):
