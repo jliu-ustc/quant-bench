@@ -1,5 +1,6 @@
 """Pre-register development comparisons, calibrate on pre-hidden quarters, and score the 12 tasks."""
 import argparse
+import fcntl
 from functools import partial
 import json
 import hashlib
@@ -158,70 +159,69 @@ def bundle_source(method):
         f"    return allocate({method!r}, as_of_date, history, portfolio, constraints, signals)\n")
 
 
-def formal(args, store):
+def formal(args, store, fold):
     from quant_bench.runner import Run
     from quant_bench.research.runtime import bundle_digest
     from quant_bench.grading import grade_run
     image = subprocess.check_output(["docker","image","inspect","--format","{{.Id}}",args.image],text=True).strip()
     calibration = json.loads((args.out/f"calibration-{args.market}.json").read_text())
-    for fold in ([args.fold] if args.fold else (1,2,3)):
-        seed = task_for(args.market,1,"easy",fold)
-        features = archive_features(args,seed,store,seed.test[1])
-        for h in (1,5):
-            initial = task_for(args.market,h,"easy",fold)
-            if initial.allocation_rules.signal_model != calibration["versions"][str(h)]:
-                raise ValueError("publish the development-selected signal model before hidden testing")
-            warm = session_for(initial,store)
-            for stage in ("train","validation","test"):
-                fixed_signals(warm,stage,features=features)
-            del warm
-            for level in ("easy","medium","hard"):
-                task = task_for(args.market,h,level,fold)
-                if level != "easy" and task.portfolio.max_turnover != calibration["max_turnover"]:
-                    raise ValueError("unpublished turnover calibration")
-                if level == "hard" and (task.allocation_rules.tracking_limit_pp != calibration["tracking_limit_pp"]
-                        or task.allocation_rules.quarterly_allowance != calibration["quarterly_allowance"]):
-                    raise ValueError("unpublished risk calibration")
-                # Immutable snapshot panels may be reused by tasks sharing these exact dates.
-                shared = session_for(task,store)
-                panel = shared.history("test")
-                for method in METHODS:
-                    dest = args.out/"formal"/task.id/method
-                    dest.mkdir(parents=True,exist_ok=True)
-                    marker = dest/"completed.json"
-                    if marker.exists():
-                        previous = json.loads(marker.read_text())
-                        if (previous["rules_sha256"] != rules_digest(task) or previous["snapshot_sha256"] != store.snapshot_sha256
-                                or previous["image"] != image or previous["control_sha256"] != hashlib.sha256(bundle_source(method).encode()).hexdigest()):
-                            raise ValueError("existing result has different rules, control, image or snapshot")
-                        continue
-                    run = Run(task,None,dest,snapshot_store=store)
-                    try:
-                        run.session.partitions["test"] = panel
-                        run.session.memberships["test"] = shared.membership("test")
-                        run.pin_market()
-                        bundle = run.report.path/"submissions/0.bundle"
-                        bundle.mkdir(mode=0o755)
-                        (bundle/"strategy.py").write_text(bundle_source(method))
-                        run.freeze_bundle(dict(candidate=0,bundle="submissions/0.bundle",sha256=bundle_digest(bundle),image=image))
-                        result = run.finish("completed")
-                    finally:
-                        run.close()
-                    if result["status"] != "scored":
-                        raise RuntimeError(f"{task.id} {method}: {result.get('error',result['status'])} in {run.report.path}")
-                    if method == "risk" and level == "hard" and h == 5 and fold == 1:
-                        replay = grade_run(task,run.report.path,dest/"replay",None,snapshot_store=store)
-                        if replay["metrics"] != result["metrics"]:
-                            raise ValueError("frozen metrics differ")
-                        for filename in ("allocation-risk.parquet","nav.parquet","trades.parquet"):
-                            pd.testing.assert_frame_equal(pd.read_parquet(run.report.path/filename),
-                                                          pd.read_parquet(dest/"replay"/filename),check_exact=True)
-                    store_json(marker,dict(task_id=task.id,method=method,run=str(run.report.path),metrics=result["metrics"],
-                        status=result["status"],snapshot_sha256=store.snapshot_sha256,rules_sha256=result["rules_sha256"],
-                        image=image,control_sha256=hashlib.sha256(bundle_source(method).encode()).hexdigest(),
-                        primary_metric=task.primary_metric))
-                    print(task.id,method,result["metrics"][task.primary_metric], flush=True)
-                del shared, panel
+    seed = task_for(args.market,1,"easy",fold)
+    features = archive_features(args,seed,store,seed.test[1])
+    for h in (1,5):
+        initial = task_for(args.market,h,"easy",fold)
+        if initial.allocation_rules.signal_model != calibration["versions"][str(h)]:
+            raise ValueError("publish the development-selected signal model before hidden testing")
+        warm = session_for(initial,store)
+        for stage in ("train","validation","test"):
+            fixed_signals(warm,stage,features=features)
+        del warm
+        for level in ("easy","medium","hard"):
+            task = task_for(args.market,h,level,fold)
+            if level != "easy" and task.portfolio.max_turnover != calibration["max_turnover"]:
+                raise ValueError("unpublished turnover calibration")
+            if level == "hard" and (task.allocation_rules.tracking_limit_pp != calibration["tracking_limit_pp"]
+                    or task.allocation_rules.quarterly_allowance != calibration["quarterly_allowance"]):
+                raise ValueError("unpublished risk calibration")
+            # Immutable snapshot panels may be reused by tasks sharing these exact dates.
+            shared = session_for(task,store)
+            panel = shared.history("test")
+            for method in METHODS:
+                dest = args.out/"formal"/task.id/method
+                dest.mkdir(parents=True,exist_ok=True)
+                marker = dest/"completed.json"
+                if marker.exists():
+                    previous = json.loads(marker.read_text())
+                    if (previous["rules_sha256"] != rules_digest(task) or previous["snapshot_sha256"] != store.snapshot_sha256
+                            or previous["image"] != image or previous["control_sha256"] != hashlib.sha256(bundle_source(method).encode()).hexdigest()):
+                        raise ValueError("existing result has different rules, control, image or snapshot")
+                    continue
+                run = Run(task,None,dest,snapshot_store=store)
+                try:
+                    run.session.partitions["test"] = panel
+                    run.session.memberships["test"] = shared.membership("test")
+                    run.pin_market()
+                    bundle = run.report.path/"submissions/0.bundle"
+                    bundle.mkdir(mode=0o755)
+                    (bundle/"strategy.py").write_text(bundle_source(method))
+                    run.freeze_bundle(dict(candidate=0,bundle="submissions/0.bundle",sha256=bundle_digest(bundle),image=image))
+                    result = run.finish("completed")
+                finally:
+                    run.close()
+                if result["status"] != "scored":
+                    raise RuntimeError(f"{task.id} {method}: {result.get('error',result['status'])} in {run.report.path}")
+                if method == "risk" and level == "hard" and h == 5 and fold == 1:
+                    replay = grade_run(task,run.report.path,dest/"replay",None,snapshot_store=store)
+                    if replay["metrics"] != result["metrics"]:
+                        raise ValueError("frozen metrics differ")
+                    for filename in ("allocation-risk.parquet","nav.parquet","trades.parquet"):
+                        pd.testing.assert_frame_equal(pd.read_parquet(run.report.path/filename),
+                                                      pd.read_parquet(dest/"replay"/filename),check_exact=True)
+                store_json(marker,dict(task_id=task.id,method=method,run=str(run.report.path),metrics=result["metrics"],
+                    status=result["status"],snapshot_sha256=store.snapshot_sha256,rules_sha256=result["rules_sha256"],
+                    image=image,control_sha256=hashlib.sha256(bundle_source(method).encode()).hexdigest(),
+                    primary_metric=task.primary_metric))
+                print(task.id,method,result["metrics"][task.primary_metric], flush=True)
+            del shared, panel
 
 
 def smoke(args, store):
@@ -290,7 +290,11 @@ def main():
         elif args.phase == "smoke":
             smoke(args,store)
         else:
-            formal(args,store)
+            for number in ([args.fold] if args.fold else (1, 2, 3)):
+                # Two invocations may resume the same experiment. Publish each fold once.
+                with (args.out / f".formal-{args.market}-{number}.lock").open("a") as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX)
+                    formal(args, store, number)
 
 
 if __name__ == "__main__":
