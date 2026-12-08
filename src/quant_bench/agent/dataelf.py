@@ -12,7 +12,17 @@ def forward_dialogue(stream, report):
             # Pi may still be appending a large record, or may have been killed mid-write.
             stream.seek(pos)
             return
-        report.notify("agent_io", **json.loads(line))
+        item = json.loads(line)
+        kind = item.get("kind")
+        if kind in ("pi_request_budget", "pi_response_usage"):
+            fields = ("request", "context_window", "model_limit", "request_limit") if kind == "pi_request_budget" else (
+                "request", "input", "output", "cache_read", "cache_write", "reasoning", "total")
+            numeric = {key: item[key] for key in fields if type(item.get(key)) is int and item[key] >= 0}
+            if kind == "pi_response_usage" and item.get("stop") in ("stop","toolUse","length","error","aborted"):
+                numeric["stop"] = item["stop"]
+            report.event(kind, **numeric)
+        else:
+            report.notify("agent_io", **item)
 
 
 def read_pi_log(path, report):

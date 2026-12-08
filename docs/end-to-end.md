@@ -8,6 +8,8 @@
 | 中级 | Alpha158 全部列 | 自行构造因子、训练模型、实现配仓 |
 | 高级 | 六列基础行情 | 自行完成特征工程、训练与配仓 |
 
+使用 Pi 时，`harnesses.pi.context_window` 填当前部署的上下文窗口，`max_tokens` 控制每次最多生成的词元。长轨迹中可按请求序号关联 `events.jsonl` 的 `pi_request_budget` 与 `pi_response_usage`，查看实际发送的额度和回复用量。
+
 完整提交包括 `factors.json`、`model/predict.py` 及其所需的模型文件、`portfolio/strategy.py`。因子由表达式引擎求值。每天收盘后，`predict(history, as_of, symbols)` 获得最近 60 个交易日内当时可见的成分股记录，以及与训练口径相同的输入列和提交的因子列。返回当日每只成分股的有限预测收益。组合函数 `compute_weights(as_of_date, history, portfolio, constraints, signals)` 接收逐股预测，返回下次开盘的目标权重。配仓历史从首个决策日前最多 59 个交易日开始，之后逐日追加。两种期限都可每日调仓。
 
 5 日标签从次日开盘计至第六个交易日开盘。一季最后六个决策日期没有完整标签；最后一次可执行的决策在倒数第三个交易日收盘作出，倒数第二个交易日开盘成交，最后一个开盘结算。模型仍须覆盖其中四个能调仓、没有到期标签的日期。这些日期的交易影响主分。

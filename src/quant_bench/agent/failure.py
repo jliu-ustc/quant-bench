@@ -29,7 +29,7 @@ def terminal_reason(name, raw, stderr, code):
             usage = last.get("usage")
             count = usage.get("output") if isinstance(usage, dict) else None
             suffix = f"（本次输出 {count} 个词元）" if type(count) is int else ""
-            return f"Pi 单次输出达到长度上限{suffix}。"
+            return f"Pi 收到 API 的长度终止信号（finish_reason=length）{suffix}。请对照本轮请求的实际输出额度与上下文窗口。"
     return exit_reason(name, output_tail(raw), stderr, code)
 
 

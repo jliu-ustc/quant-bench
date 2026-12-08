@@ -42,9 +42,20 @@ export default async function install(pi:any, settings:{client:string[], dialogu
     record("tools",JSON.stringify(pi.getAllTools().filter((t:any)=>active.has(t.name))
       .map(({name,description,parameters}:any)=>({name,description,parameters}))));
   });
+  let request = 0;
+  // Record only numeric limits from the final provider payload and the resolved model.
+  pi.on("before_provider_request", ({payload}:any, ctx:any)=>{
+    const limit = payload?.max_completion_tokens ?? payload?.max_tokens ?? payload?.max_output_tokens;
+    appendFileSync(settings.dialogue, JSON.stringify({kind:"pi_request_budget", request:++request,
+      context_window:ctx.model?.contextWindow, model_limit:ctx.model?.maxTokens, request_limit:limit})+"\n");
+  });
   pi.on("message_end",({message}:any)=>{
     if (message.role==="user") record("user",visible(message.content));
     if (message.role==="assistant") {
+      const u = message.usage || {};
+      appendFileSync(settings.dialogue, JSON.stringify({kind:"pi_response_usage", request,
+        input:u.input, output:u.output, cache_read:u.cacheRead, cache_write:u.cacheWrite,
+        reasoning:u.reasoning, total:u.totalTokens, stop:message.stopReason})+"\n");
       for (const p of message.content) {
         if (p.type==="text") record("assistant",p.text);
         if (p.type==="toolCall") record("call",JSON.stringify(p.arguments),p.name,p.id);

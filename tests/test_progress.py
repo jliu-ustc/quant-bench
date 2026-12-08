@@ -396,8 +396,9 @@ class ProgressTests(unittest.TestCase):
                    "stopReason": "length", "usage": {"output": 6144}}
             raw.write_text(json.dumps({"type": "message_end", "message": msg}) + "\n")
             reason = terminal_reason("pi", raw, "", 0)
+            self.assertNotIn("单次输出达到", reason)
             self.assertIn("6144", reason)
-            self.assertIn("长度上限", reason)
+            self.assertIn("finish_reason=length", reason)
             self.assertNotIn("private", reason)
             raw.write_text("private" * 15000)
             self.assertNotIn("private", terminal_reason("pi", raw, "", 1))

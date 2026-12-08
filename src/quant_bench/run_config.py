@@ -93,7 +93,7 @@ def select_profile(cfg, requested, adapters):
     if adapter == "external":
         allowed.extend(["command", "env", "max_tokens"])
     elif adapter != "deepseekharness":
-        allowed.extend(["api", "max_tokens"])
+        allowed.extend(["api", "max_tokens", "context_window"])
     return agent, adapter, section(profile, prefix, allowed)
 
 
@@ -204,6 +204,12 @@ def configure(args, harness_names, *, harbor=False):
     args.pi_max_tokens = args.max_tokens if name in ("pi", "dataelf") else None
     if args.max_tokens is not None and (type(args.max_tokens) is not int or args.max_tokens < 1):
         raise ConfigError(f"{prefix}max_tokens 必须是正整数或 null")
+    args.pi_context_window = profile.get("context_window")
+    if args.pi_context_window is not None:
+        if type(args.pi_context_window) is not int or args.pi_context_window < 1:
+            raise ConfigError(f"{prefix}context_window 必须是正整数或 null")
+        if args.max_tokens and args.max_tokens > args.pi_context_window:
+            raise ConfigError(f"{prefix}max_tokens 不能超过 context_window")
     for field, env_name in (("task", "QUANT_BENCH_TASK"), ("runs_dir", "QUANT_BENCH_RUNS_DIR"),
                             ("library_dir", "QUANT_BENCH_FACTOR_LIBRARY")):
         if getattr(args, field) is None:
@@ -313,11 +319,11 @@ def configure(args, harness_names, *, harbor=False):
         check_native_model(pi, args.model)
 
 
-def prepare_pi_profile(gateway, root, env, *, model_name=None, max_tokens=None):
+def prepare_pi_profile(gateway, root, env, *, model_name=None, max_tokens=None, context_window=None):
     """Override only the selected model in the temporary per-run Pi registry."""
     if gateway:
         provider, model_id, base, api = gateway
-    elif max_tokens is not None:
+    elif max_tokens is not None or context_window is not None:
         provider, model_id = model_name.split("/", 1)
     else:
         return
@@ -347,6 +353,8 @@ def prepare_pi_profile(gateway, root, env, *, model_name=None, max_tokens=None):
             model = connection.setdefault("modelOverrides", {}).setdefault(model_id, {})
     if max_tokens is not None:
         model["maxTokens"] = max_tokens
+    if context_window is not None:
+        model["contextWindow"] = context_window
     target = profile / "models.json"
     target.touch(mode=0o600)
     target.write_text(json.dumps({"providers": {provider: connection}}))

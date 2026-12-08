@@ -203,6 +203,7 @@ class NativeHarnessTests(unittest.TestCase):
                            "model": model, "base_url": endpoint, "api_key": "test-credential-748"}}}
                 if name != "deepseekharness":
                     cfg["harnesses"][name]["max_tokens"] = 8192
+                    cfg["harnesses"][name]["context_window"] = 1048576
                     # Verify the gateway in YAML supplies both the endpoint and the key.
                     profile.joinpath("models.json").unlink()
                 config = root / "test run.yaml"
@@ -240,6 +241,14 @@ class NativeHarnessTests(unittest.TestCase):
             self.assertNotIn("test-credential-748",log)
             self.assertIn("Smoke complete.", log)
             trace = [json.loads(line) for line in paths[0].with_name("events.jsonl").read_text().splitlines()]
+            if name == "pi":
+                limits = [e for e in trace if e["event"] == "pi_request_budget"]
+                self.assertEqual(len(limits), len(requests))
+                self.assertEqual([e["request_limit"] for e in limits],
+                                 [r.get("max_completion_tokens",r.get("max_tokens")) for r in requests])
+                self.assertTrue(all(e["context_window"] == (1048576 if direct else 128000) for e in limits))
+                replies = [e for e in trace if e["event"] == "pi_response_usage"]
+                self.assertEqual(len(replies), len(requests))
             self.assertEqual([e["tool"] for e in trace if e["event"]=="tool_call"],[n for n,_ in calls])
             if not direct:
                 self.assertIn("library_similarity",json.dumps(requests[-2]))

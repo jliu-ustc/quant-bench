@@ -52,7 +52,7 @@ class ConfigTests(unittest.TestCase):
     def test_pi_limit_is_per_harness_and_overrides_only_the_temporary_model(self):
         self.cfg["runtime"].update(pi_bin=sys.executable, dataelf_bin=sys.executable)
         profile = {"model": "bench/test", "api_key": "test-only", "base_url": "http://localhost/v1"}
-        self.cfg["harnesses"].update(pi=dict(profile, max_tokens=16384), dataelf=dict(profile))
+        self.cfg["harnesses"].update(pi=dict(profile, max_tokens=16384, context_window=1048576), dataelf=dict(profile))
         installed = self.directory / "installed"
         installed.mkdir()
         registry = installed / "models.json"
@@ -65,10 +65,12 @@ class ConfigTests(unittest.TestCase):
                 self.invoke(name)
                 args = launch.call_args.args[0]
             env = dict(os.environ, PI_CODING_AGENT_DIR=str(installed))
-            prepare_pi_profile(args.pi_gateway, self.directory/name, env, max_tokens=args.pi_max_tokens)
+            prepare_pi_profile(args.pi_gateway, self.directory/name, env, max_tokens=args.pi_max_tokens,
+                               context_window=args.pi_context_window)
             out = Path(env["PI_CODING_AGENT_DIR"]) / "models.json"
             selected = json.loads(out.read_text())["providers"]["bench"]["models"]
-            self.assertEqual(selected, [dict(original, maxTokens=expected)])
+            self.assertEqual(selected, [dict(original, maxTokens=expected,
+                                             contextWindow=1048576 if name == "pi" else 128000)])
             self.assertEqual(registry.read_bytes(), before)
             self.assertNotIn("test-only", out.read_text())
         self.invoke("pi", "--check-config")

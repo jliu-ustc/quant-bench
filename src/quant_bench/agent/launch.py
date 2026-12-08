@@ -64,7 +64,8 @@ def prepared_agent(run, options, skill_file=None):
         root = Path(directory)
         prepare_pi_profile(getattr(options, "pi_gateway", None), root, env,
                            model_name=getattr(options, "model", None),
-                           max_tokens=getattr(options, "pi_max_tokens", None))
+                           max_tokens=getattr(options, "pi_max_tokens", None),
+                           context_window=getattr(options, "pi_context_window", None))
         workspace = root / "work"
         workspace.mkdir()
         with local_session(server, root) as relay:
