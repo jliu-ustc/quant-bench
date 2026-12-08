@@ -1,0 +1,48 @@
+{
+  "added": [
+    "1169c6d28b386f824d1a725ef0eac9f7ee0f9f619c2babfc25fee92081c44cdd",
+    "1ef548dc3b4f8ac4bb248da11b566e2f297433a49a8aa1e53961f3100079b157",
+    "4168c3e1326c8bbf2d75908b552f338df9b372b3f1c237e28bf4dd75a8bc07c5",
+    "42f2d9ee781902e51015e595518f79d485cf8295ac284a4139e9961ae322b66c",
+    "6a71a1c8e6d0e60271613571f5f215fa1bf72b1519cda28ea5c565ae44120933",
+    "97a22aabaa22ab9cfb058031383dae4cd148862ba94667d84e1d96be086e3e1a"
+  ],
+  "factors": [
+    {
+      "id": "1169c6d28b386f824d1a725ef0eac9f7ee0f9f619c2babfc25fee92081c44cdd",
+      "name": "Relative trading volume",
+      "source": "$volume / (Mean($volume, 20) + 0.000001)"
+    },
+    {
+      "id": "1ef548dc3b4f8ac4bb248da11b566e2f297433a49a8aa1e53961f3100079b157",
+      "name": "Twenty-day momentum",
+      "source": "$close / (Ref($close, 20) + 0.000001) - 1"
+    },
+    {
+      "id": "4168c3e1326c8bbf2d75908b552f338df9b372b3f1c237e28bf4dd75a8bc07c5",
+      "name": "Twenty-day return volatility",
+      "source": "Std($close / (Ref($close, 1) + 0.000001) - 1, 20)"
+    },
+    {
+      "id": "42f2d9ee781902e51015e595518f79d485cf8295ac284a4139e9961ae322b66c",
+      "name": "Open-to-close return",
+      "source": "($close - $open) / ($open + 0.000001)"
+    },
+    {
+      "id": "6a71a1c8e6d0e60271613571f5f215fa1bf72b1519cda28ea5c565ae44120933",
+      "name": "Five-day reversal",
+      "source": "1 - $close / (Ref($close, 5) + 0.000001)"
+    },
+    {
+      "id": "97a22aabaa22ab9cfb058031383dae4cd148862ba94667d84e1d96be086e3e1a",
+      "name": "Close location in daily range",
+      "source": "($close - $low) / ($high - $low + 0.000001)"
+    }
+  ],
+  "namespace": "research-hfq",
+  "parent": null,
+  "policy": "rank-library-1",
+  "removed": [],
+  "schema_version": 1,
+  "selected_through": null
+}

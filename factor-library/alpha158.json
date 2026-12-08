@@ -1,0 +1,797 @@
+{
+  "schema_version": 1,
+  "provider": "qlib-0.9.7",
+  "selected_through": null,
+  "factors": [
+    {
+      "id": "KMID",
+      "name": "KMID",
+      "source": "($close-$open)/$open"
+    },
+    {
+      "id": "KLEN",
+      "name": "KLEN",
+      "source": "($high-$low)/$open"
+    },
+    {
+      "id": "KMID2",
+      "name": "KMID2",
+      "source": "($close-$open)/($high-$low+1e-12)"
+    },
+    {
+      "id": "KUP",
+      "name": "KUP",
+      "source": "($high-Greater($open, $close))/$open"
+    },
+    {
+      "id": "KUP2",
+      "name": "KUP2",
+      "source": "($high-Greater($open, $close))/($high-$low+1e-12)"
+    },
+    {
+      "id": "KLOW",
+      "name": "KLOW",
+      "source": "(Less($open, $close)-$low)/$open"
+    },
+    {
+      "id": "KLOW2",
+      "name": "KLOW2",
+      "source": "(Less($open, $close)-$low)/($high-$low+1e-12)"
+    },
+    {
+      "id": "KSFT",
+      "name": "KSFT",
+      "source": "(2*$close-$high-$low)/$open"
+    },
+    {
+      "id": "KSFT2",
+      "name": "KSFT2",
+      "source": "(2*$close-$high-$low)/($high-$low+1e-12)"
+    },
+    {
+      "id": "OPEN0",
+      "name": "OPEN0",
+      "source": "$open/$close"
+    },
+    {
+      "id": "HIGH0",
+      "name": "HIGH0",
+      "source": "$high/$close"
+    },
+    {
+      "id": "LOW0",
+      "name": "LOW0",
+      "source": "$low/$close"
+    },
+    {
+      "id": "VWAP0",
+      "name": "VWAP0",
+      "source": "$vwap/$close"
+    },
+    {
+      "id": "ROC5",
+      "name": "ROC5",
+      "source": "Ref($close, 5)/$close"
+    },
+    {
+      "id": "ROC10",
+      "name": "ROC10",
+      "source": "Ref($close, 10)/$close"
+    },
+    {
+      "id": "ROC20",
+      "name": "ROC20",
+      "source": "Ref($close, 20)/$close"
+    },
+    {
+      "id": "ROC30",
+      "name": "ROC30",
+      "source": "Ref($close, 30)/$close"
+    },
+    {
+      "id": "ROC60",
+      "name": "ROC60",
+      "source": "Ref($close, 60)/$close"
+    },
+    {
+      "id": "MA5",
+      "name": "MA5",
+      "source": "Mean($close, 5)/$close"
+    },
+    {
+      "id": "MA10",
+      "name": "MA10",
+      "source": "Mean($close, 10)/$close"
+    },
+    {
+      "id": "MA20",
+      "name": "MA20",
+      "source": "Mean($close, 20)/$close"
+    },
+    {
+      "id": "MA30",
+      "name": "MA30",
+      "source": "Mean($close, 30)/$close"
+    },
+    {
+      "id": "MA60",
+      "name": "MA60",
+      "source": "Mean($close, 60)/$close"
+    },
+    {
+      "id": "STD5",
+      "name": "STD5",
+      "source": "Std($close, 5)/$close"
+    },
+    {
+      "id": "STD10",
+      "name": "STD10",
+      "source": "Std($close, 10)/$close"
+    },
+    {
+      "id": "STD20",
+      "name": "STD20",
+      "source": "Std($close, 20)/$close"
+    },
+    {
+      "id": "STD30",
+      "name": "STD30",
+      "source": "Std($close, 30)/$close"
+    },
+    {
+      "id": "STD60",
+      "name": "STD60",
+      "source": "Std($close, 60)/$close"
+    },
+    {
+      "id": "BETA5",
+      "name": "BETA5",
+      "source": "Slope($close, 5)/$close"
+    },
+    {
+      "id": "BETA10",
+      "name": "BETA10",
+      "source": "Slope($close, 10)/$close"
+    },
+    {
+      "id": "BETA20",
+      "name": "BETA20",
+      "source": "Slope($close, 20)/$close"
+    },
+    {
+      "id": "BETA30",
+      "name": "BETA30",
+      "source": "Slope($close, 30)/$close"
+    },
+    {
+      "id": "BETA60",
+      "name": "BETA60",
+      "source": "Slope($close, 60)/$close"
+    },
+    {
+      "id": "RSQR5",
+      "name": "RSQR5",
+      "source": "Rsquare($close, 5)"
+    },
+    {
+      "id": "RSQR10",
+      "name": "RSQR10",
+      "source": "Rsquare($close, 10)"
+    },
+    {
+      "id": "RSQR20",
+      "name": "RSQR20",
+      "source": "Rsquare($close, 20)"
+    },
+    {
+      "id": "RSQR30",
+      "name": "RSQR30",
+      "source": "Rsquare($close, 30)"
+    },
+    {
+      "id": "RSQR60",
+      "name": "RSQR60",
+      "source": "Rsquare($close, 60)"
+    },
+    {
+      "id": "RESI5",
+      "name": "RESI5",
+      "source": "Resi($close, 5)/$close"
+    },
+    {
+      "id": "RESI10",
+      "name": "RESI10",
+      "source": "Resi($close, 10)/$close"
+    },
+    {
+      "id": "RESI20",
+      "name": "RESI20",
+      "source": "Resi($close, 20)/$close"
+    },
+    {
+      "id": "RESI30",
+      "name": "RESI30",
+      "source": "Resi($close, 30)/$close"
+    },
+    {
+      "id": "RESI60",
+      "name": "RESI60",
+      "source": "Resi($close, 60)/$close"
+    },
+    {
+      "id": "MAX5",
+      "name": "MAX5",
+      "source": "Max($high, 5)/$close"
+    },
+    {
+      "id": "MAX10",
+      "name": "MAX10",
+      "source": "Max($high, 10)/$close"
+    },
+    {
+      "id": "MAX20",
+      "name": "MAX20",
+      "source": "Max($high, 20)/$close"
+    },
+    {
+      "id": "MAX30",
+      "name": "MAX30",
+      "source": "Max($high, 30)/$close"
+    },
+    {
+      "id": "MAX60",
+      "name": "MAX60",
+      "source": "Max($high, 60)/$close"
+    },
+    {
+      "id": "MIN5",
+      "name": "MIN5",
+      "source": "Min($low, 5)/$close"
+    },
+    {
+      "id": "MIN10",
+      "name": "MIN10",
+      "source": "Min($low, 10)/$close"
+    },
+    {
+      "id": "MIN20",
+      "name": "MIN20",
+      "source": "Min($low, 20)/$close"
+    },
+    {
+      "id": "MIN30",
+      "name": "MIN30",
+      "source": "Min($low, 30)/$close"
+    },
+    {
+      "id": "MIN60",
+      "name": "MIN60",
+      "source": "Min($low, 60)/$close"
+    },
+    {
+      "id": "QTLU5",
+      "name": "QTLU5",
+      "source": "Quantile($close, 5, 0.8)/$close"
+    },
+    {
+      "id": "QTLU10",
+      "name": "QTLU10",
+      "source": "Quantile($close, 10, 0.8)/$close"
+    },
+    {
+      "id": "QTLU20",
+      "name": "QTLU20",
+      "source": "Quantile($close, 20, 0.8)/$close"
+    },
+    {
+      "id": "QTLU30",
+      "name": "QTLU30",
+      "source": "Quantile($close, 30, 0.8)/$close"
+    },
+    {
+      "id": "QTLU60",
+      "name": "QTLU60",
+      "source": "Quantile($close, 60, 0.8)/$close"
+    },
+    {
+      "id": "QTLD5",
+      "name": "QTLD5",
+      "source": "Quantile($close, 5, 0.2)/$close"
+    },
+    {
+      "id": "QTLD10",
+      "name": "QTLD10",
+      "source": "Quantile($close, 10, 0.2)/$close"
+    },
+    {
+      "id": "QTLD20",
+      "name": "QTLD20",
+      "source": "Quantile($close, 20, 0.2)/$close"
+    },
+    {
+      "id": "QTLD30",
+      "name": "QTLD30",
+      "source": "Quantile($close, 30, 0.2)/$close"
+    },
+    {
+      "id": "QTLD60",
+      "name": "QTLD60",
+      "source": "Quantile($close, 60, 0.2)/$close"
+    },
+    {
+      "id": "RANK5",
+      "name": "RANK5",
+      "source": "Rank($close, 5)"
+    },
+    {
+      "id": "RANK10",
+      "name": "RANK10",
+      "source": "Rank($close, 10)"
+    },
+    {
+      "id": "RANK20",
+      "name": "RANK20",
+      "source": "Rank($close, 20)"
+    },
+    {
+      "id": "RANK30",
+      "name": "RANK30",
+      "source": "Rank($close, 30)"
+    },
+    {
+      "id": "RANK60",
+      "name": "RANK60",
+      "source": "Rank($close, 60)"
+    },
+    {
+      "id": "RSV5",
+      "name": "RSV5",
+      "source": "($close-Min($low, 5))/(Max($high, 5)-Min($low, 5)+1e-12)"
+    },
+    {
+      "id": "RSV10",
+      "name": "RSV10",
+      "source": "($close-Min($low, 10))/(Max($high, 10)-Min($low, 10)+1e-12)"
+    },
+    {
+      "id": "RSV20",
+      "name": "RSV20",
+      "source": "($close-Min($low, 20))/(Max($high, 20)-Min($low, 20)+1e-12)"
+    },
+    {
+      "id": "RSV30",
+      "name": "RSV30",
+      "source": "($close-Min($low, 30))/(Max($high, 30)-Min($low, 30)+1e-12)"
+    },
+    {
+      "id": "RSV60",
+      "name": "RSV60",
+      "source": "($close-Min($low, 60))/(Max($high, 60)-Min($low, 60)+1e-12)"
+    },
+    {
+      "id": "IMAX5",
+      "name": "IMAX5",
+      "source": "IdxMax($high, 5)/5"
+    },
+    {
+      "id": "IMAX10",
+      "name": "IMAX10",
+      "source": "IdxMax($high, 10)/10"
+    },
+    {
+      "id": "IMAX20",
+      "name": "IMAX20",
+      "source": "IdxMax($high, 20)/20"
+    },
+    {
+      "id": "IMAX30",
+      "name": "IMAX30",
+      "source": "IdxMax($high, 30)/30"
+    },
+    {
+      "id": "IMAX60",
+      "name": "IMAX60",
+      "source": "IdxMax($high, 60)/60"
+    },
+    {
+      "id": "IMIN5",
+      "name": "IMIN5",
+      "source": "IdxMin($low, 5)/5"
+    },
+    {
+      "id": "IMIN10",
+      "name": "IMIN10",
+      "source": "IdxMin($low, 10)/10"
+    },
+    {
+      "id": "IMIN20",
+      "name": "IMIN20",
+      "source": "IdxMin($low, 20)/20"
+    },
+    {
+      "id": "IMIN30",
+      "name": "IMIN30",
+      "source": "IdxMin($low, 30)/30"
+    },
+    {
+      "id": "IMIN60",
+      "name": "IMIN60",
+      "source": "IdxMin($low, 60)/60"
+    },
+    {
+      "id": "IMXD5",
+      "name": "IMXD5",
+      "source": "(IdxMax($high, 5)-IdxMin($low, 5))/5"
+    },
+    {
+      "id": "IMXD10",
+      "name": "IMXD10",
+      "source": "(IdxMax($high, 10)-IdxMin($low, 10))/10"
+    },
+    {
+      "id": "IMXD20",
+      "name": "IMXD20",
+      "source": "(IdxMax($high, 20)-IdxMin($low, 20))/20"
+    },
+    {
+      "id": "IMXD30",
+      "name": "IMXD30",
+      "source": "(IdxMax($high, 30)-IdxMin($low, 30))/30"
+    },
+    {
+      "id": "IMXD60",
+      "name": "IMXD60",
+      "source": "(IdxMax($high, 60)-IdxMin($low, 60))/60"
+    },
+    {
+      "id": "CORR5",
+      "name": "CORR5",
+      "source": "Corr($close, Log($volume+1), 5)"
+    },
+    {
+      "id": "CORR10",
+      "name": "CORR10",
+      "source": "Corr($close, Log($volume+1), 10)"
+    },
+    {
+      "id": "CORR20",
+      "name": "CORR20",
+      "source": "Corr($close, Log($volume+1), 20)"
+    },
+    {
+      "id": "CORR30",
+      "name": "CORR30",
+      "source": "Corr($close, Log($volume+1), 30)"
+    },
+    {
+      "id": "CORR60",
+      "name": "CORR60",
+      "source": "Corr($close, Log($volume+1), 60)"
+    },
+    {
+      "id": "CORD5",
+      "name": "CORD5",
+      "source": "Corr($close/Ref($close,1), Log($volume/Ref($volume, 1)+1), 5)"
+    },
+    {
+      "id": "CORD10",
+      "name": "CORD10",
+      "source": "Corr($close/Ref($close,1), Log($volume/Ref($volume, 1)+1), 10)"
+    },
+    {
+      "id": "CORD20",
+      "name": "CORD20",
+      "source": "Corr($close/Ref($close,1), Log($volume/Ref($volume, 1)+1), 20)"
+    },
+    {
+      "id": "CORD30",
+      "name": "CORD30",
+      "source": "Corr($close/Ref($close,1), Log($volume/Ref($volume, 1)+1), 30)"
+    },
+    {
+      "id": "CORD60",
+      "name": "CORD60",
+      "source": "Corr($close/Ref($close,1), Log($volume/Ref($volume, 1)+1), 60)"
+    },
+    {
+      "id": "CNTP5",
+      "name": "CNTP5",
+      "source": "Mean($close>Ref($close, 1), 5)"
+    },
+    {
+      "id": "CNTP10",
+      "name": "CNTP10",
+      "source": "Mean($close>Ref($close, 1), 10)"
+    },
+    {
+      "id": "CNTP20",
+      "name": "CNTP20",
+      "source": "Mean($close>Ref($close, 1), 20)"
+    },
+    {
+      "id": "CNTP30",
+      "name": "CNTP30",
+      "source": "Mean($close>Ref($close, 1), 30)"
+    },
+    {
+      "id": "CNTP60",
+      "name": "CNTP60",
+      "source": "Mean($close>Ref($close, 1), 60)"
+    },
+    {
+      "id": "CNTN5",
+      "name": "CNTN5",
+      "source": "Mean($close<Ref($close, 1), 5)"
+    },
+    {
+      "id": "CNTN10",
+      "name": "CNTN10",
+      "source": "Mean($close<Ref($close, 1), 10)"
+    },
+    {
+      "id": "CNTN20",
+      "name": "CNTN20",
+      "source": "Mean($close<Ref($close, 1), 20)"
+    },
+    {
+      "id": "CNTN30",
+      "name": "CNTN30",
+      "source": "Mean($close<Ref($close, 1), 30)"
+    },
+    {
+      "id": "CNTN60",
+      "name": "CNTN60",
+      "source": "Mean($close<Ref($close, 1), 60)"
+    },
+    {
+      "id": "CNTD5",
+      "name": "CNTD5",
+      "source": "Mean($close>Ref($close, 1), 5)-Mean($close<Ref($close, 1), 5)"
+    },
+    {
+      "id": "CNTD10",
+      "name": "CNTD10",
+      "source": "Mean($close>Ref($close, 1), 10)-Mean($close<Ref($close, 1), 10)"
+    },
+    {
+      "id": "CNTD20",
+      "name": "CNTD20",
+      "source": "Mean($close>Ref($close, 1), 20)-Mean($close<Ref($close, 1), 20)"
+    },
+    {
+      "id": "CNTD30",
+      "name": "CNTD30",
+      "source": "Mean($close>Ref($close, 1), 30)-Mean($close<Ref($close, 1), 30)"
+    },
+    {
+      "id": "CNTD60",
+      "name": "CNTD60",
+      "source": "Mean($close>Ref($close, 1), 60)-Mean($close<Ref($close, 1), 60)"
+    },
+    {
+      "id": "SUMP5",
+      "name": "SUMP5",
+      "source": "Sum(Greater($close-Ref($close, 1), 0), 5)/(Sum(Abs($close-Ref($close, 1)), 5)+1e-12)"
+    },
+    {
+      "id": "SUMP10",
+      "name": "SUMP10",
+      "source": "Sum(Greater($close-Ref($close, 1), 0), 10)/(Sum(Abs($close-Ref($close, 1)), 10)+1e-12)"
+    },
+    {
+      "id": "SUMP20",
+      "name": "SUMP20",
+      "source": "Sum(Greater($close-Ref($close, 1), 0), 20)/(Sum(Abs($close-Ref($close, 1)), 20)+1e-12)"
+    },
+    {
+      "id": "SUMP30",
+      "name": "SUMP30",
+      "source": "Sum(Greater($close-Ref($close, 1), 0), 30)/(Sum(Abs($close-Ref($close, 1)), 30)+1e-12)"
+    },
+    {
+      "id": "SUMP60",
+      "name": "SUMP60",
+      "source": "Sum(Greater($close-Ref($close, 1), 0), 60)/(Sum(Abs($close-Ref($close, 1)), 60)+1e-12)"
+    },
+    {
+      "id": "SUMN5",
+      "name": "SUMN5",
+      "source": "Sum(Greater(Ref($close, 1)-$close, 0), 5)/(Sum(Abs($close-Ref($close, 1)), 5)+1e-12)"
+    },
+    {
+      "id": "SUMN10",
+      "name": "SUMN10",
+      "source": "Sum(Greater(Ref($close, 1)-$close, 0), 10)/(Sum(Abs($close-Ref($close, 1)), 10)+1e-12)"
+    },
+    {
+      "id": "SUMN20",
+      "name": "SUMN20",
+      "source": "Sum(Greater(Ref($close, 1)-$close, 0), 20)/(Sum(Abs($close-Ref($close, 1)), 20)+1e-12)"
+    },
+    {
+      "id": "SUMN30",
+      "name": "SUMN30",
+      "source": "Sum(Greater(Ref($close, 1)-$close, 0), 30)/(Sum(Abs($close-Ref($close, 1)), 30)+1e-12)"
+    },
+    {
+      "id": "SUMN60",
+      "name": "SUMN60",
+      "source": "Sum(Greater(Ref($close, 1)-$close, 0), 60)/(Sum(Abs($close-Ref($close, 1)), 60)+1e-12)"
+    },
+    {
+      "id": "SUMD5",
+      "name": "SUMD5",
+      "source": "(Sum(Greater($close-Ref($close, 1), 0), 5)-Sum(Greater(Ref($close, 1)-$close, 0), 5))/(Sum(Abs($close-Ref($close, 1)), 5)+1e-12)"
+    },
+    {
+      "id": "SUMD10",
+      "name": "SUMD10",
+      "source": "(Sum(Greater($close-Ref($close, 1), 0), 10)-Sum(Greater(Ref($close, 1)-$close, 0), 10))/(Sum(Abs($close-Ref($close, 1)), 10)+1e-12)"
+    },
+    {
+      "id": "SUMD20",
+      "name": "SUMD20",
+      "source": "(Sum(Greater($close-Ref($close, 1), 0), 20)-Sum(Greater(Ref($close, 1)-$close, 0), 20))/(Sum(Abs($close-Ref($close, 1)), 20)+1e-12)"
+    },
+    {
+      "id": "SUMD30",
+      "name": "SUMD30",
+      "source": "(Sum(Greater($close-Ref($close, 1), 0), 30)-Sum(Greater(Ref($close, 1)-$close, 0), 30))/(Sum(Abs($close-Ref($close, 1)), 30)+1e-12)"
+    },
+    {
+      "id": "SUMD60",
+      "name": "SUMD60",
+      "source": "(Sum(Greater($close-Ref($close, 1), 0), 60)-Sum(Greater(Ref($close, 1)-$close, 0), 60))/(Sum(Abs($close-Ref($close, 1)), 60)+1e-12)"
+    },
+    {
+      "id": "VMA5",
+      "name": "VMA5",
+      "source": "Mean($volume, 5)/($volume+1e-12)"
+    },
+    {
+      "id": "VMA10",
+      "name": "VMA10",
+      "source": "Mean($volume, 10)/($volume+1e-12)"
+    },
+    {
+      "id": "VMA20",
+      "name": "VMA20",
+      "source": "Mean($volume, 20)/($volume+1e-12)"
+    },
+    {
+      "id": "VMA30",
+      "name": "VMA30",
+      "source": "Mean($volume, 30)/($volume+1e-12)"
+    },
+    {
+      "id": "VMA60",
+      "name": "VMA60",
+      "source": "Mean($volume, 60)/($volume+1e-12)"
+    },
+    {
+      "id": "VSTD5",
+      "name": "VSTD5",
+      "source": "Std($volume, 5)/($volume+1e-12)"
+    },
+    {
+      "id": "VSTD10",
+      "name": "VSTD10",
+      "source": "Std($volume, 10)/($volume+1e-12)"
+    },
+    {
+      "id": "VSTD20",
+      "name": "VSTD20",
+      "source": "Std($volume, 20)/($volume+1e-12)"
+    },
+    {
+      "id": "VSTD30",
+      "name": "VSTD30",
+      "source": "Std($volume, 30)/($volume+1e-12)"
+    },
+    {
+      "id": "VSTD60",
+      "name": "VSTD60",
+      "source": "Std($volume, 60)/($volume+1e-12)"
+    },
+    {
+      "id": "WVMA5",
+      "name": "WVMA5",
+      "source": "Std(Abs($close/Ref($close, 1)-1)*$volume, 5)/(Mean(Abs($close/Ref($close, 1)-1)*$volume, 5)+1e-12)"
+    },
+    {
+      "id": "WVMA10",
+      "name": "WVMA10",
+      "source": "Std(Abs($close/Ref($close, 1)-1)*$volume, 10)/(Mean(Abs($close/Ref($close, 1)-1)*$volume, 10)+1e-12)"
+    },
+    {
+      "id": "WVMA20",
+      "name": "WVMA20",
+      "source": "Std(Abs($close/Ref($close, 1)-1)*$volume, 20)/(Mean(Abs($close/Ref($close, 1)-1)*$volume, 20)+1e-12)"
+    },
+    {
+      "id": "WVMA30",
+      "name": "WVMA30",
+      "source": "Std(Abs($close/Ref($close, 1)-1)*$volume, 30)/(Mean(Abs($close/Ref($close, 1)-1)*$volume, 30)+1e-12)"
+    },
+    {
+      "id": "WVMA60",
+      "name": "WVMA60",
+      "source": "Std(Abs($close/Ref($close, 1)-1)*$volume, 60)/(Mean(Abs($close/Ref($close, 1)-1)*$volume, 60)+1e-12)"
+    },
+    {
+      "id": "VSUMP5",
+      "name": "VSUMP5",
+      "source": "Sum(Greater($volume-Ref($volume, 1), 0), 5)/(Sum(Abs($volume-Ref($volume, 1)), 5)+1e-12)"
+    },
+    {
+      "id": "VSUMP10",
+      "name": "VSUMP10",
+      "source": "Sum(Greater($volume-Ref($volume, 1), 0), 10)/(Sum(Abs($volume-Ref($volume, 1)), 10)+1e-12)"
+    },
+    {
+      "id": "VSUMP20",
+      "name": "VSUMP20",
+      "source": "Sum(Greater($volume-Ref($volume, 1), 0), 20)/(Sum(Abs($volume-Ref($volume, 1)), 20)+1e-12)"
+    },
+    {
+      "id": "VSUMP30",
+      "name": "VSUMP30",
+      "source": "Sum(Greater($volume-Ref($volume, 1), 0), 30)/(Sum(Abs($volume-Ref($volume, 1)), 30)+1e-12)"
+    },
+    {
+      "id": "VSUMP60",
+      "name": "VSUMP60",
+      "source": "Sum(Greater($volume-Ref($volume, 1), 0), 60)/(Sum(Abs($volume-Ref($volume, 1)), 60)+1e-12)"
+    },
+    {
+      "id": "VSUMN5",
+      "name": "VSUMN5",
+      "source": "Sum(Greater(Ref($volume, 1)-$volume, 0), 5)/(Sum(Abs($volume-Ref($volume, 1)), 5)+1e-12)"
+    },
+    {
+      "id": "VSUMN10",
+      "name": "VSUMN10",
+      "source": "Sum(Greater(Ref($volume, 1)-$volume, 0), 10)/(Sum(Abs($volume-Ref($volume, 1)), 10)+1e-12)"
+    },
+    {
+      "id": "VSUMN20",
+      "name": "VSUMN20",
+      "source": "Sum(Greater(Ref($volume, 1)-$volume, 0), 20)/(Sum(Abs($volume-Ref($volume, 1)), 20)+1e-12)"
+    },
+    {
+      "id": "VSUMN30",
+      "name": "VSUMN30",
+      "source": "Sum(Greater(Ref($volume, 1)-$volume, 0), 30)/(Sum(Abs($volume-Ref($volume, 1)), 30)+1e-12)"
+    },
+    {
+      "id": "VSUMN60",
+      "name": "VSUMN60",
+      "source": "Sum(Greater(Ref($volume, 1)-$volume, 0), 60)/(Sum(Abs($volume-Ref($volume, 1)), 60)+1e-12)"
+    },
+    {
+      "id": "VSUMD5",
+      "name": "VSUMD5",
+      "source": "(Sum(Greater($volume-Ref($volume, 1), 0), 5)-Sum(Greater(Ref($volume, 1)-$volume, 0), 5))/(Sum(Abs($volume-Ref($volume, 1)), 5)+1e-12)"
+    },
+    {
+      "id": "VSUMD10",
+      "name": "VSUMD10",
+      "source": "(Sum(Greater($volume-Ref($volume, 1), 0), 10)-Sum(Greater(Ref($volume, 1)-$volume, 0), 10))/(Sum(Abs($volume-Ref($volume, 1)), 10)+1e-12)"
+    },
+    {
+      "id": "VSUMD20",
+      "name": "VSUMD20",
+      "source": "(Sum(Greater($volume-Ref($volume, 1), 0), 20)-Sum(Greater(Ref($volume, 1)-$volume, 0), 20))/(Sum(Abs($volume-Ref($volume, 1)), 20)+1e-12)"
+    },
+    {
+      "id": "VSUMD30",
+      "name": "VSUMD30",
+      "source": "(Sum(Greater($volume-Ref($volume, 1), 0), 30)-Sum(Greater(Ref($volume, 1)-$volume, 0), 30))/(Sum(Abs($volume-Ref($volume, 1)), 30)+1e-12)"
+    },
+    {
+      "id": "VSUMD60",
+      "name": "VSUMD60",
+      "source": "(Sum(Greater($volume-Ref($volume, 1), 0), 60)-Sum(Greater(Ref($volume, 1)-$volume, 0), 60))/(Sum(Abs($volume-Ref($volume, 1)), 60)+1e-12)"
+    }
+  ]
+}

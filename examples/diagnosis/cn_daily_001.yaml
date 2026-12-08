@@ -1,0 +1,63 @@
+version: 2
+id: diagnosis_cn_daily_001
+kind: diagnosis
+market: cn
+objective: Repair the equal-weight rebalancer. Retain its equal-weight target capped at max_weight.
+  Move as far as possible toward that target by a common fraction without exceeding gross turnover.
+  Hidden behavior tests determine the repair rate.
+universe:
+- sh600000
+- sh600036
+- sh601601
+- sh600030
+- sh600600
+- sz000858
+- sh600887
+- sh600660
+- sh600066
+- sh600276
+- sz000538
+- sh600309
+- sh601899
+- sh601088
+- sh600028
+- sh600900
+- sh601006
+- sh600009
+- sh600104
+- sz002415
+train:
+- 2024-10-01
+- 2025-03-31
+validation:
+- 2025-04-01
+- 2025-06-30
+test:
+- 2025-07-01
+- 2025-09-30
+signal_time: after_close_Asia/Shanghai
+horizon: 1
+adjustment:
+  research: hfq
+max_trials: 5
+max_python_calls: 30
+timeout_seconds: 5000
+grading_seconds: 600
+model_step_seconds: 30
+strategy_step_seconds: 15
+portfolio:
+  price_limits: directional
+  initial_cash: 1000000
+  max_weight: 0.12
+  max_turnover: 0.4
+  buy_fee: 0.0005
+  sell_fee: 0.0015
+diagnosis: repair
+diagnosis_rules:
+  rule: equal-weight-v1
+baseline: "def compute_weights(as_of_date, history, portfolio, constraints, signals=None):\n    weights\
+  \ = portfolio[\"weights\"]\n    target = min(1/len(weights), constraints[\"max_weight\"])\n   \
+  \ gross = sum(abs(target - w) for w in weights.values()) / 2\n    step = min(1., constraints[\"\
+  max_turnover\"] / gross) if gross else 1.\n    return {s: w + step*(target - w) for s, w in weights.items()}\n"
+public_log: 'Initial account: 100% cash. First requested gross turnover 0.80, limit 0.40. Rebalance
+  rejected.'

@@ -1,0 +1,69 @@
+version: 2
+id: diagnosis_us_568
+kind: diagnosis
+market: us
+objective: Review the implementation against this design. Score each close by the population standard
+  deviation of the last three simple daily returns ending today, floored at 0.0001. Normalize inverse
+  scores to sum to one, then cap each weight at max_weight without redistributing the excess. Take the
+  largest common step from the actual weights toward these goals under the gross turnover limit. Keep
+  residual cash.
+universe: sp500
+train:
+- 2024-10-01
+- 2025-03-31
+validation:
+- 2025-04-01
+- 2025-06-30
+test:
+- 2025-07-01
+- 2025-09-30
+signal_time: after_close_America/New_York
+horizon: 1
+adjustment:
+  research: hfq
+max_trials: 5
+max_python_calls: 30
+timeout_seconds: 5000
+grading_seconds: 600
+model_step_seconds: 30
+strategy_step_seconds: 15
+portfolio:
+  price_limits: ignore
+  initial_cash: 1000000
+  max_weight: 0.4
+  max_turnover: 0.4
+  buy_fee: 0.0005
+  sell_fee: 0.0015
+diagnosis: audit
+baseline: |
+  def move(weights, goal, constraints):
+      gross = sum(abs(goal[s] - w) for s, w in weights.items())
+      step = min(1., constraints["max_turnover"] / gross) if gross else 1.
+      return {s: w + step * (goal[s] - w) for s, w in weights.items()}
+
+  def compute_weights(scores, weights, constraints):
+      raw = {s: 1 / scores[s] for s in weights}
+      total = sum(raw.values())
+      goal = {s: min(v / total, constraints["max_weight"]) for s, v in raw.items()}
+      return move(weights, goal, constraints)
+public_log: |
+  Training replay, 2025-03-18 to 2025-03-31. First five sorted members with complete quotes. Each probe starts in cash.
+  2025-03-25 scores {"A": 0.009296, "AAPL": 0.0034439, "ABBV": 0.0146894, "ABNB": 0.0084916, "ABT": 0.0079829} requested gross turnover 0.4000000
+  2025-03-31 scores {"A": 0.0088427, "AAPL": 0.0199114, "ABBV": 0.0055587, "ABNB": 0.0119783, "ABT": 0.0169794} requested gross turnover 0.4000000
+diagnosis_rules:
+  rule: risk-v1
+  truth: clean
+  seed: 402393
+baseline_features: |
+  from statistics import pstdev
+
+  def compute_features(closes):
+      result = {}
+      for symbol, prices in closes.items():
+          changes = [b / a - 1 for a, b in zip(prices, prices[1:])]
+          series = [None] * 3
+          for i in range(3, len(prices)):
+              window = changes[i-3:i]
+              series.append(max(pstdev(window), 0.0001))
+          result[symbol] = series
+      return result

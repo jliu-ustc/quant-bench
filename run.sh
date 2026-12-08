@@ -2,6 +2,8 @@
 set -euo pipefail
 
 project_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+# Shared environments may have a different checkout installed in editable mode.
+export PYTHONPATH="$project_dir/src${PYTHONPATH:+:$PYTHONPATH}"
 envs_dir="${QUANT_BENCH_ENVS_DIR:-${project_dir%/*}/envs}"
 export PATH="$PATH:$project_dir/.venv/bin:$envs_dir/quant-bench/.venv/bin"
 bench="${QUANT_BENCH_BIN:-quant-bench}"

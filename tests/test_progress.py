@@ -5,15 +5,17 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import ExitStack, nullcontext, redirect_stdout, redirect_stderr
 from unittest.mock import AsyncMock, Mock, patch
 
 from quant_bench import cli
+from quant_bench.report import Report
 from quant_bench.agent.dataelf import forward_dialogue
 from quant_bench.contracts import CandidateError, DataUnavailable
 from quant_bench.progress import TerminalProgress, print_score_table
-from test_benchmark import ROOT
+from test_benchmark import ROOT, sample
 
 
 class ProgressTests(unittest.TestCase):
@@ -32,6 +34,22 @@ class ProgressTests(unittest.TestCase):
             if width == 120:
                 self.assertGreater(left, 0)
             self.assertIn("RankIC", stream.getvalue())
+
+    def test_prediction_table_shows_rank_target_and_basis_point_errors(self):
+        result = {"task_id": "prediction", "evaluator": "prediction-rankic-1-hfq", "trial_count": 1,
+                  "seconds": 1., "primary_metric": "rank_ic",
+                  "metrics": {"mse": 0.000225, "mse_bps2": 22500, "rmse_bps": 150,
+                              "rank_ic": None, "rank_icir": None, "valid_days": 0}}
+        stream = io.StringIO()
+        with patch.dict(os.environ, {"COLUMNS": "120"}):
+            print_score_table(result, stream)
+        text = stream.getvalue()
+        self.assertLess(text.index("RankIC（主指标）"), text.index("MSE（bp²）"))
+        self.assertIn("不可评估（有效排名日为 0）", text)
+        self.assertIn("RMSE（bp）", text)
+        self.assertNotIn("0.000225", text)
+        self.assertIn("22500", text)
+        self.assertIn("150", text)
 
     def test_table_explains_degenerate_factor_ir(self):
         for std, explanation in [(1e-14, "跨日波动近零"), (None, "有效日不足 2 天"), (.2, None)]:
@@ -69,7 +87,7 @@ class ProgressTests(unittest.TestCase):
     def invoke(self, task, agent=None, *, data_error=False, binary=None):
         stdout, stderr = io.StringIO(), io.StringIO()
         with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
-            argv = ["quant-bench", "run", str(ROOT / "tasks" / task), "--runs-dir", str(Path(root) / "runs")]
+            argv = ["quant-bench", "run", str(ROOT / "tests/tasks" / task), "--runs-dir", str(Path(root) / "runs"), "--online"]
             if binary:
                 argv.extend(["--dataelf", binary])
             stack.enter_context(patch.object(sys, "argv", argv))
@@ -91,17 +109,23 @@ class ProgressTests(unittest.TestCase):
             self.assertIn(str(run_path.resolve()), stderr.getvalue())
             for line in stderr.getvalue().splitlines():
                 self.assertRegex(line, r"^\[\d{2}/\d{2}/\d{2} \d{2}:\d{2}:\d{2}\] (INFO|WARNING|ERROR) \[[^]]+\] ")
+            log, = (Path(root) / "logs").glob("*.log")
             if status == 0:
                 self.assertIn("评测结果", stdout.getvalue())
                 self.assertIn("╭", stdout.getvalue())
                 self.assertIn("╯", stdout.getvalue())
                 self.assertIn(result["task_id"], stdout.getvalue())
                 self.assertNotIn('{"evaluator":', stdout.getvalue())
+                locations = stdout.getvalue().split("文件位置", 1)[1]
+                self.assertIn("运行日志", locations)
+                self.assertIn("结果目录", locations)
+                # Rich folds long paths across lines to fit the terminal.
+                values = "".join(row.split("│")[-2].strip() for row in locations.splitlines() if "│" in row)
+                self.assertEqual(values, str(log.resolve()) + str(run_path.resolve()))
             else:
                 self.assertEqual(stdout.getvalue(), "")
-            log, = (Path(root) / "logs").glob("*.log")
             self.assertEqual(log.stem, Path(run_path).name)
-            self.assertRegex(log.stem, rf"^{task.split('/')[0]}_[0-9a-f]{{32}}$")
+            self.assertRegex(log.stem, rf"^{task.split('/')[0]}_[0-9]{{8}}_[0-9]{{6}}$")
             self.assertEqual(log.stat().st_mode & 0o777, 0o600)
             text = log.read_text()
             self.assertIn("[初始化] 运行日志：", text)
@@ -115,6 +139,23 @@ class ProgressTests(unittest.TestCase):
         self.assertNotIn("\033[", stderr.getvalue())
         return status, result, stderr.getvalue(), events
 
+    def test_existing_sibling_log_uses_next_second_without_overwrite(self):
+        with tempfile.TemporaryDirectory() as root, TerminalProgress(io.StringIO()) as progress:
+            root = Path(root)
+            logs = root / "logs"
+            logs.mkdir()
+            old = logs / "factor_20261202_235959.log"
+            old.write_text("previous run")
+            start = time.mktime((2026, 12, 2, 23, 59, 59, 0, 0, -1))
+            with patch("quant_bench.report.time", wraps=time) as clock:
+                clock.time.side_effect = [start + .75, start + .75, start + 1]
+                report = Report(root / "other-runs", sample("factor"), progress)
+                clock.sleep.assert_called_once_with(.25)
+            self.assertEqual(report.path.name, "factor_20261203_000000")
+            self.assertEqual(report.log_path, logs / (report.path.name + ".log"))
+            self.assertEqual(list(report.path.parent.iterdir()), [report.path])
+            self.assertEqual(old.read_text(), "previous run")
+
     def test_private_dialogue_is_live_and_handles_partial_writes(self):
         def agent(run, *_):
             log = run.report.path.parent.parent / "logs" / (run.report.path.name + ".log")
@@ -123,9 +164,9 @@ class ProgressTests(unittest.TestCase):
                 {"kind": "tools", "text": "PRIVATE-schema"},
                 {"kind": "user", "text": "PRIVATE-task\n训练期"},
                 {"kind": "assistant", "text": "PRIVATE-reply"},
-                {"kind": "call", "name": "get_data", "id": "request-7", "text": '{"symbol":"PRIVATE-symbol"}'},
-                {"kind": "result", "name": "get_data", "id": "request-7", "text": "PRIVATE-行情"},
-                {"kind": "error", "name": "get_data", "id": "request-8", "text": "PRIVATE-invalid"},
+                {"kind": "call", "name": "get_market_bars", "id": "request-7", "text": '{"symbol":"PRIVATE-symbol"}'},
+                {"kind": "result", "name": "get_market_bars", "id": "request-7", "text": "PRIVATE-行情"},
+                {"kind": "error", "name": "get_market_bars", "id": "request-8", "text": "PRIVATE-invalid"},
             ]
             spool = run.report.path / "test-dialogue"
             with spool.open("wb") as writer, spool.open("rb") as reader:
@@ -141,9 +182,9 @@ class ProgressTests(unittest.TestCase):
                 forward_dialogue(reader, run.report)
             text = log.read_text()
             self.assertIn("PRIVATE-task\n    训练期", text)
-            self.assertIn("[工具参数] get_data id=request-7", text)
-            self.assertIn("[工具返回] get_data id=request-7", text)
-            self.assertIn("[工具错误] get_data id=request-8", text)
+            self.assertIn("[工具参数] get_market_bars id=request-7", text)
+            self.assertIn("[工具返回] get_market_bars id=request-7", text)
+            self.assertIn("[工具错误] get_market_bars id=request-8", text)
             lines = [r["text"].splitlines()[0] for r in records]
             self.assertEqual(sorted(lines, key=text.index), lines)
             self.assertTrue(all(text.count(line) == 1 for line in lines))
@@ -202,10 +243,10 @@ class ProgressTests(unittest.TestCase):
                     raise OSError("PRIVATE-upstream detail")
                 except OSError as exc:
                     raise DataUnavailable("AKTools calendar_trade_date_hist_sina unavailable (OSError)") from exc
-            with patch.object(run.session, "query", side_effect=unavailable), self.assertRaises(DataUnavailable):
-                run.dispatch("get_data", {}, "upstream")
+            with patch.dict(run.research_tools, get_market_bars=unavailable), self.assertRaises(DataUnavailable):
+                run.dispatch("get_market_bars", {}, "upstream")
             text = log.read_text()
-            self.assertIn("call=1 get_data [data_unavailable] AKTools calendar_trade_date_hist_sina unavailable (OSError)", text)
+            self.assertIn("call=1 get_market_bars [data_unavailable] AKTools calendar_trade_date_hist_sina unavailable (OSError)", text)
             self.assertIn("Traceback (most recent call last)", text)
             self.assertIn("OSError: PRIVATE-upstream detail", text)
             with patch.object(run.research, "start"), patch("quant_bench.research.runtime.capture",
@@ -213,17 +254,17 @@ class ProgressTests(unittest.TestCase):
                 for _ in range(2):
                     run.dispatch("run_python", {"source": "pass"}, "child")
             with self.assertRaises(CandidateError):
-                run.dispatch("describe_interface", {"interface": "foo"}, "invalid")
+                run.dispatch("aggregate_result", {"result_id":"foo", "column":"close", "operation":"count"}, "invalid")
             text = log.read_text()
             self.assertIn("call=2 run_python [execution_error] Python 进程退出码 1", text)
             self.assertEqual(text.count("ValueError: PRIVATE-child failure"), 1)
             self.assertIn("[Python 输出已截断]", text)
-            self.assertIn("call=4 describe_interface [request_error] unknown interface", text)
+            self.assertIn("call=4 aggregate_result [request_error] unknown result or column", text)
             self.assertNotIn("PRIVATE", (run.report.path / "events.jsonl").read_text())
             return "completed", None
         status, _, text, _ = self.invoke("prediction/cn_001.yaml", agent)
         self.assertEqual(status, 1)
-        self.assertIn("call=1 get_data [data_unavailable]", text)
+        self.assertIn("call=1 get_market_bars [data_unavailable]", text)
         self.assertNotIn("Traceback (most recent call last)", text)
 
     def test_aktools_proxy_is_local_to_child(self):
@@ -278,7 +319,7 @@ class ProgressTests(unittest.TestCase):
 
     def test_mcp_frozen_rejection_once_and_schema_failure_visible(self):
         from mcp import Client
-        from quant_bench.research.mcp import build_server
+        from quant_bench.research.gateway.mcp_server import build_server
 
         def agent(run, *_):
             callback = AsyncMock()
@@ -288,10 +329,10 @@ class ProgressTests(unittest.TestCase):
                     callback.assert_not_awaited()
                     self.assertFalse((await client.call_tool("submit_final", {"source": "$close"})).is_error)
                     callback.assert_awaited_once()
-                    reply = await client.call_tool("search_interfaces", {"keyword": ""})
+                    reply = await client.call_tool("summarize_market_bars", {"result_id": "unknown"})
                     self.assertTrue(reply.is_error)
-                    self.assertEqual(reply.content[0].text, "Error executing tool search_interfaces: run closed")
-                    self.assertTrue((await client.call_tool("get_data", {"columns": []})).is_error)
+                    self.assertEqual(reply.content[0].text, "Error executing tool summarize_market_bars: run closed")
+                    self.assertTrue((await client.call_tool("get_market_bars", {"columns": []})).is_error)
             asyncio.run(calls())
             return "completed", None
 
@@ -299,9 +340,9 @@ class ProgressTests(unittest.TestCase):
             status, _, text, _ = self.invoke("factor/cn_001.yaml", agent)
         self.assertEqual(status, 0)
         self.assertEqual(text.count("run closed"), 1)
-        self.assertIn("WARNING [接口] 工具未成功：call=3 search_interfaces", text)
+        self.assertIn("WARNING [接口] 工具未成功：call=3 summarize_market_bars", text)
         self.assertIn("（最终提交已冻结）", text)
-        self.assertIn("WARNING [接口] Tool 'get_data' rejected arguments", text)
+        self.assertIn("WARNING [接口] Tool 'get_market_bars' rejected arguments", text)
         self.assertIn("INFO [隐藏回测]", text)
 
     def test_factor_invalid_then_direct_submit(self):
@@ -347,6 +388,20 @@ class ProgressTests(unittest.TestCase):
         with patch.dict(os.environ, {"DEEPSEEK_API_KEY": "test-secret-992"}):
             self.assertEqual(diagnostic_text("HTTP 401: Bearer test-secret-992"), "HTTP 401: Bearer [REDACTED]")
 
+    def test_pi_length_limit_excludes_truncated_transcript(self):
+        from quant_bench.agent.failure import terminal_reason
+        with tempfile.TemporaryDirectory() as tmp:
+            raw = Path(tmp) / "agent.log"
+            msg = {"role": "assistant", "content": ["private" * 15000],
+                   "stopReason": "length", "usage": {"output": 6144}}
+            raw.write_text(json.dumps({"type": "message_end", "message": msg}) + "\n")
+            reason = terminal_reason("pi", raw, "", 0)
+            self.assertIn("6144", reason)
+            self.assertIn("长度上限", reason)
+            self.assertNotIn("private", reason)
+            raw.write_text("private" * 15000)
+            self.assertNotIn("private", terminal_reason("pi", raw, "", 1))
+
     def test_driver_failure_after_freeze_still_scores(self):
         def agent(run, *_):
             run.dispatch("submit_final", {"source": "$close"}, "freeze")
@@ -355,6 +410,13 @@ class ProgressTests(unittest.TestCase):
             status, result, _, _ = self.invoke("factor/cn_001.yaml", agent)
         self.assertEqual((status, result["submitted"], result["status"], result["agent"]),
                          (0, True, "scored", "agent_error"))
+
+    def test_frozen_waiting_for_verifier_is_informational(self):
+        stream = io.StringIO()
+        with TerminalProgress(stream) as progress:
+            progress("finished", status="frozen", submitted=True)
+        self.assertIn("INFO [提交] 答案已冻结", stream.getvalue())
+        self.assertNotIn("ERROR", stream.getvalue())
 
     def test_hidden_failure_reports_frozen_answer(self):
         def agent(run, *_):

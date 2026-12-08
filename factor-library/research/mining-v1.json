@@ -1,0 +1,106 @@
+{
+  "schema_version": 1,
+  "selected_through": "2025-03-31",
+  "factors": [
+    {
+      "name": "Five-day reversal",
+      "source": "1 - $close / (Ref($close, 5) + 0.000001)"
+    },
+    {
+      "name": "Twenty-day momentum",
+      "source": "$close / (Ref($close, 20) + 0.000001) - 1"
+    },
+    {
+      "name": "Twenty-day return volatility",
+      "source": "Std($close / (Ref($close, 1) + 0.000001) - 1, 20)"
+    },
+    {
+      "name": "Relative trading volume",
+      "source": "$volume / (Mean($volume, 20) + 0.000001)"
+    },
+    {
+      "name": "Open-to-close return",
+      "source": "($close - $open) / ($open + 0.000001)"
+    },
+    {
+      "name": "Close location in daily range",
+      "source": "($close - $low) / ($high - $low + 0.000001)"
+    },
+    {
+      "name": "Overnight gap",
+      "source": "$open/(Ref($close,1)+0.000001)-1"
+    },
+    {
+      "name": "One day return",
+      "source": "$close/(Ref($close,1)+0.000001)-1"
+    },
+    {
+      "name": "High low spread",
+      "source": "($high-$low)/($open+0.000001)"
+    },
+    {
+      "name": "Two month momentum",
+      "source": "$close/(Ref($close,40)+0.000001)-1"
+    },
+    {
+      "name": "Ten day momentum",
+      "source": "$close/(Ref($close,10)+0.000001)-1"
+    },
+    {
+      "name": "Five day volatility",
+      "source": "Std($close/(Ref($close,1)+0.000001)-1,5)"
+    },
+    {
+      "name": "Range mean",
+      "source": "Mean(($high-$low)/($open+0.000001),10)"
+    },
+    {
+      "name": "Short volume change",
+      "source": "$volume/(Ref($volume,1)+1)"
+    },
+    {
+      "name": "Volume trend",
+      "source": "Mean($volume,5)/(Mean($volume,20)+1)"
+    },
+    {
+      "name": "Volume dispersion",
+      "source": "Std($volume,20)/(Mean($volume,20)+1)"
+    },
+    {
+      "name": "Return volume association",
+      "source": "Corr($volume, $close/(Ref($close,1)+0.000001),20)"
+    },
+    {
+      "name": "Price volume association",
+      "source": "Corr($close,$volume,20)"
+    },
+    {
+      "name": "Range position",
+      "source": "($close-Min($low,20))/(Max($high,20)-Min($low,20)+0.000001)"
+    },
+    {
+      "name": "Illiquidity proxy",
+      "source": "Mean(Abs($close/(Ref($close,1)+0.000001)-1)/($volume*$close+1),10)"
+    },
+    {
+      "name": "Open close average",
+      "source": "Mean(($close-$open)/($open+0.000001),10)"
+    },
+    {
+      "name": "Volume rank",
+      "source": "Rank($volume,10)"
+    },
+    {
+      "name": "Close to high",
+      "source": "$close/(Max($high,10)+0.000001)"
+    },
+    {
+      "name": "Relative volatility",
+      "source": "Std($close/(Ref($close,1)+0.000001),5)/(Std($close/(Ref($close,1)+0.000001),20)+0.000001)"
+    },
+    {
+      "name": "Smoothed position",
+      "source": "Mean(($close-$low)/($high-$low+0.000001),5)"
+    }
+  ]
+}

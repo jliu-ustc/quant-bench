@@ -1,0 +1,60 @@
+version: 2
+id: diagnosis_us_daily_001
+kind: diagnosis
+market: us
+objective: Improve the supplied baseline. Maximize the increase in net Sharpe over its replay under
+  identical rules.
+universe:
+- AAPL
+- MSFT
+- AMZN
+- GOOGL
+- NVDA
+- JPM
+- XOM
+- JNJ
+- PG
+- KO
+- WMT
+- IBM
+- CSCO
+- CVX
+- HD
+- UNH
+- MCD
+- CAT
+- BRK.B
+- DIS
+train:
+- 2024-10-01
+- 2025-03-31
+validation:
+- 2025-04-01
+- 2025-06-30
+test:
+- 2025-07-01
+- 2025-09-30
+signal_time: after_close_America/New_York
+horizon: 1
+adjustment:
+  research: hfq
+max_trials: 5
+max_python_calls: 30
+timeout_seconds: 8000
+grading_seconds: 600
+model_step_seconds: 30
+strategy_step_seconds: 15
+portfolio:
+  price_limits: ignore
+  initial_cash: 1000000
+  max_weight: 0.12
+  max_turnover: 0.4
+  buy_fee: 0.0005
+  sell_fee: 0.0015
+diagnosis: improve
+baseline: "def compute_weights(as_of_date, history, portfolio, constraints, signals=None):\n    weights\
+  \ = portfolio[\"weights\"]\n    target = min(1/len(weights), constraints[\"max_weight\"])\n   \
+  \ gross = sum(abs(target - w) for w in weights.values())\n    step = min(1., constraints[\"max_turnover\"\
+  ] / gross) if gross else 1.\n    return {s: w + step*(target - w) for s, w in weights.items()}\n"
+public_log: 'Initial account: 100% cash. First allocation buys 0.02 per symbol. Baseline rebalances
+  toward equal weights daily.'

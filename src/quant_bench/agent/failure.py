@@ -11,6 +11,28 @@ def output_tail(path):
         return stream.read().decode("utf-8", errors="replace")
 
 
+def terminal_reason(name, raw, stderr, code):
+    """Read Pi's last complete message, even when it exceeds the diagnostic tail."""
+    if name == "pi":
+        last = None
+        with raw.open(encoding="utf-8", errors="replace") as stream:
+            for line in stream:
+                try:
+                    item = json.loads(line)
+                except (ValueError, RecursionError):
+                    continue
+                if isinstance(item, dict) and item.get("type") in ("message_end", "turn_end"):
+                    msg = item.get("message")
+                    if isinstance(msg, dict) and msg.get("role") == "assistant":
+                        last = msg
+        if last and last.get("stopReason") == "length":
+            usage = last.get("usage")
+            count = usage.get("output") if isinstance(usage, dict) else None
+            suffix = f"（本次输出 {count} 个词元）" if type(count) is int else ""
+            return f"Pi 单次输出达到长度上限{suffix}。"
+    return exit_reason(name, output_tail(raw), stderr, code)
+
+
 def exit_reason(name, stdout, stderr, code):
     lines = stdout.splitlines()
     # The final structured event can include a provider error even with empty stderr.
@@ -46,10 +68,12 @@ def exit_reason(name, stdout, stderr, code):
             return line.removeprefix("dsh: ")
     if stderr:
         return "\n".join(stderr.splitlines()[-12:])
-    # CLI startup failures occasionally write plain text on stdout.
-    for line in reversed(lines):
-        if line.strip() and not line.lstrip().startswith(("{", "[")):
-            return line.strip()
+    # A bounded Pi tail may start mid-JSON, including private transcript text.
+    # Other CLIs occasionally write plain startup errors on stdout.
+    if name != "pi":
+        for line in reversed(lines):
+            if line.strip() and not line.lstrip().startswith(("{", "[")):
+                return line.strip()
     if code < 0:
         return f"进程收到信号 {-code}。"
     return f"进程退出码为 {code}，智能体未输出错误详情。"

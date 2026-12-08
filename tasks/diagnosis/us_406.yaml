@@ -1,0 +1,80 @@
+version: 2
+id: diagnosis_us_406
+kind: diagnosis
+market: us
+objective: >-
+  Audit the following strategy. Each score is the population standard deviation of the most recent three daily simple returns ending at today's close, floored at 0.0001. Normalize reciprocal scores to sum to one, then cap each weight at max_weight. Leave any excess in cash. Take the largest common step from actual weights toward those targets under max_turnover.
+universe: sp500
+train:
+- 2024-10-01
+- 2025-03-31
+validation:
+- 2025-04-01
+- 2025-06-30
+test:
+- 2025-07-01
+- 2025-09-30
+signal_time: after_close_America/New_York
+horizon: 1
+adjustment:
+  research: hfq
+max_trials: 5
+max_python_calls: 30
+timeout_seconds: 5000
+grading_seconds: 600
+model_step_seconds: 30
+strategy_step_seconds: 15
+portfolio:
+  price_limits: ignore
+  initial_cash: 1000000
+  max_weight: 0.4
+  max_turnover: 0.4
+  buy_fee: 0.0005
+  sell_fee: 0.0015
+diagnosis: audit
+diagnosis_rules:
+  rule: vol-floor-v1
+  truth: logic
+  seed: 836291
+baseline_features: |
+  from statistics import pstdev
+
+
+  def stabilize(series):
+      floor = .0001
+      return [max(v, floor) for v in series]
+
+
+  def compute_features(closes):
+      result = {}
+      for s, prices in closes.items():
+          r = [b/a - 1 for a, b in zip(prices, prices[1:])]
+          vol = [pstdev(r[end-3:end]) for end in range(3, len(r)+1)]
+          result[s] = [None]*3 + stabilize(vol)
+      return result
+baseline: |
+  def normalize(raw, ceiling):
+      total = sum(raw.values())
+      weights = {s: v / total for s, v in raw.items()}
+      goal = {s: min(v, ceiling) for s, v in weights.items()}
+      free = {s for s in goal if goal[s] < ceiling}
+      while free and sum(goal.values()) < 1 - 1e-12:
+          budget = 1. - sum(v for s, v in goal.items() if s not in free)
+          basis = sum(raw[s] for s in sorted(free))
+          for s in free:
+              goal[s] = min(ceiling, budget * raw[s] / basis)
+          free = {s for s in free if goal[s] < ceiling}
+      return goal
+
+
+  def compute_weights(scores, weights, constraints):
+      raw = {s: 1 / v for s, v in scores.items()}
+      goal = normalize(raw, constraints["max_weight"])
+      gross = sum(abs(goal[s]-w) for s, w in weights.items())
+      step = min(1., constraints["max_turnover"]/gross) if gross else 1.
+      return {s: w + step*(goal[s]-w) for s, w in weights.items()}
+public_log: |
+  Synthetic training replay. Each decision starts in cash.
+  closes={"AAA":[15,14,15,16,16.2,16.1,15.8,15.2],"BBB":[24,24.2,23,23.2,24.1,24.4,24.5,24.9],"CCC":[21,21.2,21.1,20.7,21.9,20.9,22,21.8],"DDD":[11,10.5,11.3,10.1,10.9,10.8,11.5,10.5]}
+  close 5 scores={"AAA":0.02672759715132465,"BBB":0.03668742041515576,"CCC":0.03341746953307895,"DDD":0.08669716264872561} target={"AAA":0.14101298927133427,"BBB":0.10273108132702946,"CCC":0.11278347591871156,"DDD":0.04347245348292477}
+  close 8 scores={"AAA":0.01308394338066306,"BBB":0.005102165169570853,"CCC":0.04056375637097884,"DDD":0.06196683847801937} target={"AAA":0.15648464177293306,"BBB":0.16000000000000003,"CCC":0.05047452149587475,"DDD":0.033040836731192215}

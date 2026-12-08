@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from mcp.server.stdio import stdio_server
-from .mcp import connection_id
+from .gateway.mcp_server import connection_id
 
 
 class Input:

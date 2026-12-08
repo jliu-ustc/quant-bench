@@ -1,0 +1,157 @@
+import json
+import tempfile
+import unittest
+from datetime import date
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from quant_bench.contracts import Task
+from quant_bench.evaluation.metrics import open_to_open_returns
+from quant_bench.evaluation.mining import validate_expression
+from quant_bench.grading import load_grading_task
+from quant_bench.harbor import ROOT
+from quant_bench.research.protocol import instructions
+from quant_bench.walk_forward import expand, aggregate
+from scripts.factor_search import (METHODS, alpha158, genetic_programming, grid, ridge,
+                                   select, shortlist, train_ic)
+
+
+class WalkForwardTests(unittest.TestCase):
+    def test_calendar_and_scope(self):
+        for kind in ("factor", "prediction", "portfolio", "end_to_end", "diagnosis"):
+            task = Task.load(ROOT / f"examples/{kind}/cn_daily_001.yaml")
+            self.assertEqual(expand(task, fixed=True), [task])
+            folds = expand(task)
+            if kind == "diagnosis":
+                self.assertEqual(folds, [task])
+                continue
+            self.assertEqual([t.train[0] for t in folds], [date(2023, m, 1) for m in (1,4,7)])
+            self.assertEqual(folds[0].train[1], date(2024,12,31))
+            self.assertEqual(folds[2].validation, (date(2025,7,1),date(2025,12,31)))
+            self.assertEqual(folds[1].test, (date(2025,10,1),date(2025,12,31)))
+            self.assertEqual(folds[2].test[1], date(2026,3,31))
+            self.assertEqual(len({t.id for t in folds}), 3)
+            for t in folds:
+                self.assertEqual(t.python_call_timeout_seconds, 300)
+                self.assertEqual(t.research_deadline.date(), t.train[1])
+                self.assertNotIn("walk_forward_fold", t.public_config())
+                self.assertEqual(expand(t), [t])
+            task.python_call_timeout_seconds = 900
+            self.assertEqual(expand(task)[1].python_call_timeout_seconds, 900)
+        legacy = Task.load(ROOT / "examples/factor/cn_next_day_rank_001.yaml")
+        self.assertEqual(expand(legacy), [legacy])
+
+    def test_reference_cutoff_and_replay(self):
+        base = ROOT / "tasks/factor/cn_5d_hard.yaml"
+        task = Task.load(base)
+        for fold in expand(task):
+            self.assertEqual(fold.reference_library.document["selected_through"], "2024-12-31")
+            self.assertEqual(len(fold.reference_library.members), 25)
+            self.assertEqual(fold.mining_rules.windows, (fold.test,))
+            self.assertNotIn("across all three hidden quarters", instructions(fold))
+            self.assertNotIn(str(fold.test[1]), instructions(fold))
+            with tempfile.TemporaryDirectory() as directory:
+                path = Path(directory)
+                (path / "task.json").write_text(fold.model_dump_json())
+                (path / "reference-library.json").write_text(json.dumps(fold.reference_library.document))
+                replay = load_grading_task(base, path)
+                self.assertEqual(replay.reference_library.digest, fold.reference_library.digest)
+                self.assertEqual(replay.test, fold.test)
+        self.assertEqual(task.reference_library.document["selected_through"], "2025-03-31")
+        with self.assertRaises(ValueError):
+            Task.model_validate(dict(expand(task)[0].model_dump(), factor_library_path=task.factor_library_path))
+
+    def test_equal_weight_complete_only(self):
+        rows = [dict(task_id=f"sample_wf{i}", status="scored", primary_metric="sr",
+                     metrics=dict(sr=v, sessions=10*i)) for i,v in enumerate((1.,-2.,7.),1)]
+        self.assertEqual(aggregate(rows[::-1])[0]["score"], 2.)
+        for invalid in (rows[:2], rows + rows[:1], [*rows[:2],dict(rows[2],status="timeout")],
+                        [*rows[:2],dict(rows[2],snapshot_sha256="other")],
+                        [*rows[:2],dict(rows[2],metrics={"sr":float("nan")})]):
+            self.assertIsNone(aggregate(invalid)[0]["score"])
+        self.assertEqual(len(aggregate(rows + [dict(r,model="b") for r in rows])), 2)
+
+    def test_six_groups_one_penalty(self):
+        key = "robust_incremental_ic"
+        rows = [dict(task_id=f"hard_wf{i}", status="scored", primary_metric=key, wfo_penalty=.5,
+                     metrics={key:v, "scenes":[dict(group=g, incremental_ic=v) for g in ("a","b")]})
+                for i,v in enumerate((.01,.02,.06),1)]
+        expected = .03 - .5 * np.std([.01,.02,.06])
+        self.assertAlmostEqual(aggregate(rows)[0]["score"], expected)
+        rows[0]["metrics"]["scenes"].pop()
+        self.assertIsNone(aggregate(rows)[0]["score"])
+
+
+class MechanicalTests(unittest.TestCase):
+    def test_pool_and_optimization(self):
+        self.assertEqual(len(alpha158()),158)
+        for expr in [*alpha158(), *grid()]:
+            validate_expression(expr)
+        gp = genetic_programming(len)
+        self.assertEqual(gp, genetic_programming(len))
+        self.assertGreater(len(gp), 30)
+        for expr in gp:
+            validate_expression(expr)
+        self.assertNotEqual(gp, genetic_programming(lambda s: -len(s)))
+
+    def test_train_and_validation_budgets(self):
+        rng = np.random.default_rng(1207)
+        index = pd.MultiIndex.from_product([list("ABCDEFGHIJ"),pd.bdate_range("2023-07-01",periods=260)],
+                                           names=["symbol","date"])
+        bars = pd.DataFrame(rng.uniform(1,2,(len(index),5)),index=index,
+                            columns=["open","high","low","close","volume"])
+        bars["vwap"] = (bars.open + bars.close) / 2
+        labels = open_to_open_returns(bars,horizon=5)
+        self.assertAlmostEqual(train_ic(labels,labels), 1.)
+        self.assertAlmostEqual(train_ic(-labels,labels), -1.)
+        path = list(ridge(bars,labels))
+        self.assertEqual(len(path),8)
+        self.assertNotEqual(path, list(ridge(bars,-labels)))
+        for expr in path:
+            validate_expression(expr)
+        groups = shortlist(bars,labels)
+        self.assertEqual(set(groups),set(METHODS))
+        calls = []
+        def score(expr):
+            calls.append(expr)
+            return None if len(calls)%5 == 0 else len(calls)
+        select(groups,score)
+        self.assertEqual(len(calls),20)
+        for group in groups.values():
+            self.assertEqual(len(group["shortlist"]),5)
+            self.assertEqual(group["selected"], group["shortlist"][3]["source"])
+        select(groups,lambda _: None)
+        self.assertTrue(all(g["selected"] is None for g in groups.values()))
+
+
+class VwapTests(unittest.TestCase):
+    def test_vendor_consistency(self):
+        from scripts.us_vwap_audit import compare
+        missing = pd.DataFrame(dict(symbol=list("ABCD"),date=pd.Timestamp("2024-03-01"),
+                                    raw_open=10.,raw_high=11.,raw_low=9.,raw_close=10.,volume=200.))
+        quotes = pd.DataFrame(dict(ts_code=list("ABC"),trade_date="20240301",open=10.,high=11.,low=9.,
+                                   close=10.,vol=[200,220,200],amount=[2000.,2200.,2400.],vwap=[10.,10.,12.]))
+        self.assertEqual(compare(missing, quotes).check.tolist(),
+                         ["matched_for_review","volume_mismatch","review_trade_scope","missing"])
+        with self.assertRaises(ValueError):
+            compare(missing, pd.concat([quotes,quotes]))
+
+
+class ReportTests(unittest.TestCase):
+    def test_grouped_usage(self):
+        from quant_bench.report import summarize_usage
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            group = root / "wfo-123"
+            for i in range(3):
+                path = group / f"trial{i}"
+                path.mkdir(parents=True)
+                (path/"result.json").write_text(json.dumps(dict(usage=25,usage_source="test")))
+            (group/"walk-forward.json").write_text(json.dumps(dict(trials=[],walk_forward=[{"score":1.}])))
+            for directory in (root, group):
+                report = summarize_usage(directory,include_scores=True)
+                self.assertEqual(report["runs_with_result"],3)
+                self.assertEqual(report["usage_by_source"]["test"]["total_tokens"],75)
+                self.assertEqual(report["walk_forward"][0]["score"],1.)

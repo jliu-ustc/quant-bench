@@ -1,4 +1,5 @@
 import io
+import json
 import os
 from pathlib import Path
 import sys
@@ -10,6 +11,7 @@ from unittest.mock import patch
 import yaml
 
 from quant_bench import cli
+from quant_bench.run_config import prepare_pi_profile
 from test_benchmark import ROOT
 
 
@@ -18,7 +20,7 @@ class ConfigTests(unittest.TestCase):
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.path = self.directory / "operator settings.yaml"
         self.task = self.directory / "a task.yaml"
-        self.task.write_bytes((ROOT / "tasks/factor/cn_001.yaml").read_bytes())
+        self.task.write_bytes((ROOT / "tests/tasks/factor/cn_001.yaml").read_bytes())
         self.cfg = {
             "task": self.task.name, "runs_dir": "results here", "harness": "deepseekharness",
             "harnesses": {"deepseekharness": {"model": "dsh-default", "api_key": "${MY_DSH_KEY}"},
@@ -46,6 +48,115 @@ class ConfigTests(unittest.TestCase):
         self.invoke("--check-config")
         self.assertIn("dsh-default", self.stdout.getvalue())
         self.assertFalse((self.directory/"results here").exists())
+
+    def test_pi_limit_is_per_harness_and_overrides_only_the_temporary_model(self):
+        self.cfg["runtime"].update(pi_bin=sys.executable, dataelf_bin=sys.executable)
+        profile = {"model": "bench/test", "api_key": "test-only", "base_url": "http://localhost/v1"}
+        self.cfg["harnesses"].update(pi=dict(profile, max_tokens=16384), dataelf=dict(profile))
+        installed = self.directory / "installed"
+        installed.mkdir()
+        registry = installed / "models.json"
+        original = {"id": "test", "maxTokens": 6144, "contextWindow": 128000,
+                    "compat": {"thinkingFormat": "deepseek"}}
+        registry.write_text(json.dumps({"providers": {"bench": {"models": [original]}}}))
+        before = registry.read_bytes()
+        for name, expected in (("pi", 16384), ("dataelf", 6144)):
+            with patch.object(cli, "_run") as launch:
+                self.invoke(name)
+                args = launch.call_args.args[0]
+            env = dict(os.environ, PI_CODING_AGENT_DIR=str(installed))
+            prepare_pi_profile(args.pi_gateway, self.directory/name, env, max_tokens=args.pi_max_tokens)
+            out = Path(env["PI_CODING_AGENT_DIR"]) / "models.json"
+            selected = json.loads(out.read_text())["providers"]["bench"]["models"]
+            self.assertEqual(selected, [dict(original, maxTokens=expected)])
+            self.assertEqual(registry.read_bytes(), before)
+            self.assertNotIn("test-only", out.read_text())
+        self.invoke("pi", "--check-config")
+        self.assertIn("max_tokens=16384", self.stdout.getvalue())
+        self.cfg["harnesses"]["pi"]["max_tokens"] = None
+        with patch.object(cli, "_run") as launch:
+            self.invoke("pi")
+            self.assertIsNone(launch.call_args.args[0].pi_max_tokens)
+
+    def test_native_profile_supports_custom_and_builtin_models(self):
+        installed = self.directory / "native"
+        installed.mkdir()
+        config = {"providers": {"bench": {"models": [{"id": "custom", "maxTokens": 1000}]},
+                                "openai": {"modelOverrides": {"builtin": {"reasoning": True}}}}}
+        (installed / "models.json").write_text(json.dumps(config))
+        (installed / "auth.json").write_text("{}")
+        for model in ("bench/custom", "openai/builtin"):
+            env = {"PI_CODING_AGENT_DIR": str(installed)}
+            prefix, item = model.split("/")
+            prepare_pi_profile(None, self.directory/item, env, model_name=model, max_tokens=8000)
+            profile = Path(env["PI_CODING_AGENT_DIR"])
+            result = json.loads((profile/"models.json").read_text())["providers"][prefix]
+            if item == "custom":
+                self.assertEqual(result["models"][0]["maxTokens"], 8000)
+            else:
+                self.assertEqual(result["modelOverrides"][item], {"reasoning": True, "maxTokens": 8000})
+            self.assertTrue((profile/"auth.json").samefile(installed/"auth.json"))
+        self.assertEqual(json.loads((installed/"models.json").read_text()), config)
+        env = {"PI_CODING_AGENT_DIR": str(installed)}
+        prepare_pi_profile(None, self.directory/"untouched", env, model_name="bench/custom")
+        self.assertEqual(env["PI_CODING_AGENT_DIR"], str(installed))
+
+    def test_invalid_limit_fails_before_launch(self):
+        for value in (0, -3, True, "16384", 3.5):
+            with self.subTest(value=value), self.assertRaises(SystemExit):
+                self.cfg["harnesses"]["pi"]["max_tokens"] = value
+                self.invoke("pi", "--check-config")
+            self.assertIn("harnesses.pi.max_tokens", self.stderr.getvalue())
+        self.cfg["harnesses"]["deepseekharness"]["max_tokens"] = 8192
+        with self.assertRaises(SystemExit):
+            self.invoke("--check-config")
+        self.assertIn("deepseekharness", self.stderr.getvalue())
+
+    def test_research_gateway_settings(self):
+        with patch.object(cli, "_run") as launch:
+            self.invoke()
+            self.assertFalse(launch.call_args.args[0].research_online)
+            self.cfg.update(research_cache="corpus/cache.sqlite", research_online=True)
+            self.invoke()
+            args = launch.call_args.args[0]
+            self.assertTrue(args.research_online)
+            self.assertEqual(args.research_cache, self.directory / "corpus/cache.sqlite")
+            self.cfg["research_online"] = "false"
+            with self.assertRaises(SystemExit):
+                self.invoke()
+
+    def test_research_paths(self):
+        papers = self.directory / "papers.sqlite"
+        papers.touch()
+        self.cfg.update(research={"papers": papers.name, "news": None}, research_corpus="legacy.sqlite")
+        with patch.object(cli, "_run") as run:
+            self.invoke()
+            self.assertEqual(run.call_args.args[0].research_corpus, {"papers": papers})
+            self.invoke("--research-corpus", str(papers))
+            self.assertEqual(run.call_args.args[0].research_corpus, papers)
+            with patch.object(sys, "argv", ["quant-bench", "mcp", str(self.task), "--config", str(self.path)]):
+                cli.main()
+                self.assertEqual(run.call_args.args[0].research_corpus, {"papers": papers})
+            self.cfg["research"] = {"news": None}
+            self.invoke()
+            self.assertEqual(run.call_args.args[0].research_corpus, {})
+        for bad in ({"paper": papers.name}, {"news": "absent.sqlite"}, {"reports": 1}):
+            self.cfg["research"] = bad
+            with self.subTest(bad=bad), self.assertRaises(SystemExit):
+                self.invoke("--check-config")
+
+    def test_market_concurrency_default_override_and_invalid_values(self):
+        with patch.object(cli, "_run") as run:
+            self.invoke()
+            self.assertEqual(run.call_args.args[0].market_data_concurrency, 8)
+            self.cfg["runtime"]["market_data_concurrency"] = 4
+            self.invoke()
+            self.assertEqual(run.call_args.args[0].market_data_concurrency, 4)
+        for value in (0, -1, True, "8", 2.5, None):
+            with self.subTest(value=value), self.assertRaises(SystemExit):
+                self.cfg["runtime"]["market_data_concurrency"] = value
+                self.invoke("--check-config")
+            self.assertIn("runtime.market_data_concurrency", self.stderr.getvalue())
 
     def test_selected_key_and_model_are_required(self):
         for field, value, expected in [("api_key", "${MISSING}", "MISSING"),

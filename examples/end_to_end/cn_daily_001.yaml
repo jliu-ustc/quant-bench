@@ -1,0 +1,53 @@
+version: 2
+id: end_to_end_cn_daily_001
+kind: end_to_end
+market: cn
+objective: Discover factors, build a return model and allocate a portfolio. Maximize net Sharpe after
+  fees.
+universe:
+- sh600000
+- sh600036
+- sh601601
+- sh600030
+- sh600600
+- sz000858
+- sh600887
+- sh600660
+- sh600066
+- sh600276
+- sz000538
+- sh600309
+- sh601899
+- sh601088
+- sh600028
+- sh600900
+- sh601006
+- sh600009
+- sh600104
+- sz002415
+train:
+- 2024-10-01
+- 2025-03-31
+validation:
+- 2025-04-01
+- 2025-06-30
+test:
+- 2025-07-01
+- 2025-09-30
+signal_time: after_close_Asia/Shanghai
+horizon: 1
+adjustment:
+  research: hfq
+max_trials: 10
+max_python_calls: 60
+timeout_seconds: 10000
+grading_seconds: 1200
+model_step_seconds: 30
+strategy_step_seconds: 15
+portfolio:
+  price_limits: directional
+  initial_cash: 1000000
+  max_weight: 0.12
+  max_turnover: 0.4
+  buy_fee: 0.0005
+  sell_fee: 0.0015
