@@ -19,7 +19,14 @@ def package_id(folder):
 def task_source(task_id):
     # Resolve against the installed operator-owned task packages.
     metadata = package_config(ROOT / "harbor" / "tasks" / task_id)["metadata"]
-    return ROOT / "tasks" / metadata["quantbench_yaml"]
+    # Older packages stored only a path relative to tasks/.
+    root = metadata.get("quantbench_root", "tasks")
+    path = Path(metadata["quantbench_yaml"])
+    if (root not in ("tasks", "examples", "harbor") or path.is_absolute()
+            or len(path.parts) != 2 or ".." in path.parts
+            or (root == "harbor" and path.parent.name != ".walk_forward")):
+        raise ValueError(f"invalid task source for {task_id}")
+    return ROOT / root / path
 
 
 def store_json(path, value):

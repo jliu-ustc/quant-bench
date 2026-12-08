@@ -1,10 +1,10 @@
+from test_benchmark import research_gateway
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
 from datetime import datetime
 from unittest.mock import MagicMock, Mock, patch
@@ -12,7 +12,7 @@ from unittest.mock import MagicMock, Mock, patch
 from pydantic import ValidationError
 from quant_bench.contracts import CandidateError, Task
 from quant_bench.data import research_sources as sources
-from quant_bench.data.research_material import Materials, research_guidance, retrieve
+from quant_bench.data.research_material import research_guidance, retrieve
 from quant_bench.runner import Run
 from test_benchmark import TestSkill, sample
 
@@ -23,8 +23,8 @@ CUTOFF = datetime.fromisoformat(AT)
 class ResearchTests(unittest.TestCase):
     def setUp(self):
         self.task = Task.model_validate(dict(sample("factor").model_dump(), research_cutoff=AT,
-                                             research_sources=["arxiv", "semantic_scholar", "openreview"]))
-        self.material = Materials(self.task, Mock(), time.monotonic() + 30)
+                                             research_sources=["arxiv", "openreview"]))
+        self.material = research_gateway(self.task)
 
     def test_guidance_lists_only_enabled_sources(self):
         text = research_guidance(("arxiv", "alternative_news_cctv"))
@@ -41,20 +41,21 @@ class ResearchTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             run = Run(sample("factor"), TestSkill(), tmp)
             with self.assertRaises(CandidateError):
-                run.dispatch("search_research", {"query": "x"}, "disabled")
+                run.dispatch("search_papers", {"query": "x"}, "disabled")
         for args in [dict(as_of="2023-12-01T00:00:01Z"), dict(as_of="2023-01-01T15:00:00"), dict(source="github")]:
             with self.assertRaises(CandidateError):
                 self.material.search("query", **args)
 
-    @patch("quant_bench.data.research_material.retrieve")
+    @patch("quant_bench.research.gateway.adapters.retrieve")
     def test_all_sources_use_the_previous_shanghai_calendar_day(self, worker):
         task = Task.model_validate(dict(self.task.model_dump(), research_cutoff=None,
-                                        research_sources=["arxiv", "openreview", "semantic_scholar", "github",
-                                                          "akshare_news", "akshare_reports", "duckduckgo"]))
-        material = Materials(task, Mock(), time.monotonic()+30)
+                                        research_sources=["arxiv", "openreview",
+                                                          "akshare_news", "akshare_reports"]))
+        material = research_gateway(task)
         def batch(source, query, cutoff, seconds):
             self.assertEqual(cutoff.isoformat(), "2023-12-03T23:59:59.999999+08:00")
-            row = dict(title="Visible", version="old", abstract="Sunday", source=source, url="https://example.org/")
+            version = {"arxiv":"2311.00001v1","openreview":"https://openreview.net/forum?id=abc@1"}.get(source,"old")
+            row = dict(title="Visible", version=version, abstract="Sunday", source=source, url="https://example.org/")
             return [dict(row, available_at="2023-12-03T15:59:59.999999Z"),
                     dict(row, title="Hidden", available_at="2023-12-03T16:00:00Z"),
                     dict(row, title="Unknown time", available_at="2023-12-03T04:00:00"),
@@ -73,19 +74,19 @@ class ResearchTests(unittest.TestCase):
         worker.return_value = [], "ok"
         self.assertEqual(material.search("query", source="arxiv")["cutoff"], "2023-12-30T23:59:59.999999+08:00")
 
-    @patch("quant_bench.data.research_material.retrieve")
+    @patch("quant_bench.research.gateway.adapters.retrieve")
     def test_version_filter_dedup_and_pages(self, mock):
         def batch(source, *args):
             if source == "openreview":
                 return [], "timeout"
-            items = [dict(source=source, title=f"First {i}", version=str(i), abstract="old", available_at="2023-11-30T15:59:59.999999Z")
+            items = [dict(source=source, title=f"First {i}", version=f"2311.{i:05d}v1", abstract="old", available_at="2023-11-30T15:59:59.999999Z")
                      for i in range(6)]
-            return items + [dict(source=source, title="First 0", version="new", abstract="secret",
+            return items + [dict(source=source, title="First 0", version="2311.00006v1", abstract="secret",
                                  available_at="2023-12-01T00:00:01Z")], "ok"
         mock.side_effect = batch
         first = self.material.search("First")
         second = self.material.search("First", offset=first["next_offset"])
-        self.assertEqual(mock.call_count, 3)
+        self.assertEqual(mock.call_count, 2)
         self.assertEqual([len(x["results"]) for x in (first, second)], [5, 1])
         self.assertEqual(first["sources"]["openreview"], "timeout")
         self.assertNotIn("secret", json.dumps([first, second]))
@@ -95,8 +96,8 @@ class ResearchTests(unittest.TestCase):
         mock.return_value = ["p" * 5000, "ok"]
         self.assertEqual(self.material.read(handle, part="fulltext")["next_offset"], 4096)
         self.assertEqual(len(self.material.read(handle, 4096, "fulltext")["text"]), 904)
-        self.assertEqual(mock.call_count, 4)
-        other = Materials(self.task, Mock(), time.monotonic()+30)
+        self.assertEqual(mock.call_count, 3)
+        other = research_gateway(self.task)
         for unknown in (handle, "https://arxiv.org/abs/latest"):
             with self.assertRaises(CandidateError):
                 other.read(unknown)

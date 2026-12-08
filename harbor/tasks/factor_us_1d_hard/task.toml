@@ -1,0 +1,13 @@
+schema_version = "1.4"
+[task]
+name = "quantbench/factor_us_1d_hard"
+version = "1.0.0"
+[metadata]
+quantbench_root = "tasks"
+quantbench_yaml = "factor/us_1d_hard.yaml"
+[agent]
+timeout_sec = 9920
+[environment]
+docker_image = "quant-bench-research:2"
+[verifier]
+timeout_sec = 720

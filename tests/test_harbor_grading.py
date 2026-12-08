@@ -136,7 +136,7 @@ class FrozenLibraryTests(unittest.TestCase):
         from quant_bench.grading import load_grading_task
 
         root = Path(__file__).resolve().parents[1]
-        original = root / "tasks/factor/cn_next_day_rank_001.yaml"
+        original = root / "examples/factor/cn_next_day_rank_001.yaml"
         task = yaml.safe_load(original.read_text())
         with tempfile.TemporaryDirectory() as temporary:
             folder = Path(temporary)

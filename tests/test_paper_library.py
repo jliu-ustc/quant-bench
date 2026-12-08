@@ -1,8 +1,8 @@
+from test_benchmark import research_gateway
 import gzip
 import os
 import sqlite3
 import tempfile
-import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -21,7 +21,6 @@ from quant_bench.data.builder import arxiv, mineru
 from quant_bench.data.builder import paper_library as lib
 from quant_bench.data.snapshot.corpus import (
     CorpusWriter,
-    LocalMaterials,
     LocalResearchStore,
 )
 
@@ -307,9 +306,10 @@ class PaperTests(unittest.TestCase):
     def check_tasks(self, store, key):
         with patch("requests.sessions.Session.request", side_effect=AssertionError("online request")):
             for kind in ("portfolio", "factor", "prediction"):
-                path = next((ROOT / "tasks" / kind).glob("*.yaml"))
-                task = Task.load(path)
-                materials = LocalMaterials(task, Mock(), time.monotonic() + 60, store)
+                # This is a corpus access test. Price-only tasks deliberately disable search.
+                task = Task.load(ROOT / "examples" / kind / "cn_daily_001.yaml")
+                self.assertIn("arxiv", task.research_sources)
+                materials = research_gateway(task, store)
                 docs = materials.search("arXiv:" + key + "v1", source="arxiv")["results"]
                 self.assertEqual(len(docs), 1)
                 handle = docs[0]["result_id"]

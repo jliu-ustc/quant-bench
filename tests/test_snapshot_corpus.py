@@ -1,13 +1,11 @@
+from test_benchmark import research_gateway
 import tempfile
-import time
 import unittest
-from datetime import datetime
 from pathlib import Path
-from unittest.mock import Mock
 
 from quant_bench.contracts import CandidateError, Task
-from quant_bench.data.snapshot.corpus import CorpusWriter, LocalMaterials, LocalResearchStore
 from quant_bench.data.builder.corpus import split_research
+from quant_bench.data.snapshot.corpus import CorpusWriter, LocalResearchStore
 from test_benchmark import sample
 
 
@@ -23,13 +21,11 @@ class SnapshotCorpusTests(unittest.TestCase):
                 research_sources=[
                     "arxiv",
                     "openreview",
-                    "semantic_scholar",
                     "github",
                     "cninfo_announcements",
                     "akshare_news",
                     "akshare_reports",
                     "alternative_news_cctv",
-                    "duckduckgo",
                 ],
             )
         )
@@ -91,6 +87,7 @@ class SnapshotCorpusTests(unittest.TestCase):
                 title="microsoft/qlib/qlib/ops.py",
                 abstract="class Rank(Rolling): pass",
                 version="a" * 40,
+                evidence="a" * 40,
                 url="https://github.com/microsoft/qlib",
                 available_at="2023-10-01T00:00:00+00:00",
             )
@@ -107,7 +104,7 @@ class SnapshotCorpusTests(unittest.TestCase):
 
         self.store = LocalResearchStore(self.db_path)
         self.addCleanup(self.store.close)
-        self.materials = LocalMaterials(self.task, Mock(), time.monotonic() + 30, self.store)
+        self.materials = research_gateway(self.task, self.store)
 
     def test_split_preserves_sources_and_bodies(self):
         from quant_bench.data.snapshot.corpus import RESEARCH_SOURCES
@@ -124,7 +121,7 @@ class SnapshotCorpusTests(unittest.TestCase):
             self.addCleanup(store.close)
             self.assertLessEqual(set(store.available_sources()), set(RESEARCH_SOURCES[kind]))
             stores.update(dict.fromkeys(RESEARCH_SOURCES[kind], store))
-        self.materials = LocalMaterials(self.task, Mock(), time.monotonic() + 30, stores)
+        self.materials = research_gateway(self.task, stores)
         self.test_exact_microsecond_cutoff_blocks_future_docs()
         self.test_cjk_two_char_and_symbol_sources_and_fulltext()
 
@@ -146,7 +143,7 @@ class SnapshotCorpusTests(unittest.TestCase):
         rid = ann["results"][0]["result_id"]
         pdf = self.materials.read(rid, part="fulltext")
         self.assertIn("0.32元", pdf["text"])
-        self.assertIn("pdf_sha256", pdf)
+        self.assertIn("fulltext_sha256", pdf)
 
         news = self.materials.search("sh600000 分红", source="akshare_news")
         self.assertEqual(len(news["results"]), 1)
@@ -154,14 +151,15 @@ class SnapshotCorpusTests(unittest.TestCase):
         cctv = self.materials.search("2023-12-01 金融", source="alternative_news_cctv")
         self.assertEqual(len(cctv["results"]), 1)
 
-        gh = self.materials.search("microsoft/qlib qlib/ops.py", source="github")
+        gh = self.materials.browse_code("microsoft/qlib", "qlib/ops.py")
         self.assertEqual(len(gh["results"]), 1)
         self.assertIn("class Rank", self.materials.read(gh["results"][0]["result_id"])["text"])
 
-        ddg = self.materials.search("site:quant.example.org shrinkage", source="duckduckgo")
-        self.assertEqual(len(ddg["results"]), 1)
-        ddg_miss = self.materials.search("site:other.example.org shrinkage", source="duckduckgo")
-        self.assertEqual(len(ddg_miss["results"]), 0)
+        with self.assertRaises(CandidateError):
+            self.materials.search("shrinkage", source="duckduckgo")
+        for domain, expected in [("quant.example.org", 1), ("other.example.org", 0)]:
+            docs, _ = self.store.search_source("duckduckgo", f"site:{domain} shrinkage", self.task.research_deadline)
+            self.assertEqual(len(docs), expected)
 
     def test_naive_timestamp_rejected_at_write_time(self):
         with self.assertRaises(ValueError):
@@ -183,6 +181,7 @@ class SnapshotCorpusTests(unittest.TestCase):
                 title="microsoft/qlib/qlib/data/ops.py",
                 abstract="# 2022 version",
                 version="1" * 40,
+                evidence="1" * 40,
                 url="https://raw.githubusercontent.com/microsoft/qlib/" + "1" * 40 + "/qlib/data/ops.py",
                 available_at="2022-11-01T00:00:00+00:00",
             )
@@ -191,6 +190,7 @@ class SnapshotCorpusTests(unittest.TestCase):
                 title="microsoft/qlib/qlib/data/ops.py",
                 abstract="# 2023 version",
                 version="2" * 40,
+                evidence="2" * 40,
                 url="https://raw.githubusercontent.com/microsoft/qlib/" + "2" * 40 + "/qlib/data/ops.py",
                 available_at="2023-10-15T00:00:00+00:00",
             )
@@ -199,16 +199,17 @@ class SnapshotCorpusTests(unittest.TestCase):
                 title="microsoft/qlib/qlib/data/ops.py",
                 abstract="# 2025 future version",
                 version="3" * 40,
+                evidence="3" * 40,
                 url="https://raw.githubusercontent.com/microsoft/qlib/" + "3" * 40 + "/qlib/data/ops.py",
                 available_at="2025-06-01T00:00:00+00:00",
             )
             w.finalize()
         fresh = LocalResearchStore(self.db_path)
         self.addCleanup(fresh.close)
-        mat = LocalMaterials(self.task, Mock(), time.monotonic() + 30, fresh)
-        r_2022 = mat.search("microsoft/qlib qlib/data/ops.py", source="github", as_of="2022-12-31")
+        mat = research_gateway(self.task, fresh)
+        r_2022 = mat.browse_code("microsoft/qlib", "qlib/data/ops.py", as_of="2022-12-31")
         self.assertEqual(r_2022["results"][0]["version"], "1" * 40)
-        r_2023 = mat.search("microsoft/qlib qlib/data/ops.py", source="github", as_of="2023-12-01")
+        r_2023 = mat.browse_code("microsoft/qlib", "qlib/data/ops.py", as_of="2023-12-01")
         self.assertEqual(r_2023["results"][0]["version"], "2" * 40)
 
 if __name__ == "__main__":

@@ -78,7 +78,7 @@ class LauncherTests(unittest.TestCase):
                 cli.main()
                 parsed = invoke.call_args.args[0]
                 self.assertEqual(parsed.agent, name)
-                self.assertEqual(parsed.task, task or ROOT/"tasks/factor/cn_next_day_rank_001.yaml")
+                self.assertEqual(parsed.task, task or ROOT/"examples/factor/cn_daily_001.yaml")
 
     def test_configured_task_yields_to_explicit_and_legacy_paths(self):
         from quant_bench import cli
@@ -118,7 +118,7 @@ class NativeHarnessTests(unittest.TestCase):
 
     def run_harness(self, name, direct, task, expected, library):
         requests = []
-        calls = [("list_reference_factors", {"limit":1}), ("get_data", {
+        calls = [("list_reference_factors", {"limit":1}), ("get_market_bars", {
             "symbol":task.universe[0], "start":str(task.train[0]), "end":str(task.train[1]), "columns":["close"]})]
         if not direct:
             calls.append(("trial", {"source": SOURCE}))
@@ -202,6 +202,7 @@ class NativeHarnessTests(unittest.TestCase):
                        "runs_dir": str(root/"runs"), "harnesses": {name: {
                            "model": model, "base_url": endpoint, "api_key": "test-credential-748"}}}
                 if name != "deepseekharness":
+                    cfg["harnesses"][name]["max_tokens"] = 8192
                     # Verify the gateway in YAML supplies both the endpoint and the key.
                     profile.joinpath("models.json").unlink()
                 config = root / "test run.yaml"
@@ -228,6 +229,9 @@ class NativeHarnessTests(unittest.TestCase):
             result = json.loads(paths[0].read_text())
             self.assertEqual((result["harness"],result["status"],result["trial_count"]),(name,"scored",int(not direct)))
             self.assertEqual(len(requests),len(calls)+1)
+            if name != "deepseekharness":
+                limits = {r.get("max_completion_tokens", r.get("max_tokens")) for r in requests}
+                self.assertEqual(limits, {8192 if direct else 4096})
             tools = requests[0]["tools"]
             presented = {t.get("function",t)["name"].removeprefix("mcp__bench__") for t in tools}
             self.assertEqual(presented,expected)

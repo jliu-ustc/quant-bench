@@ -417,7 +417,7 @@ class LibraryTests(unittest.TestCase):
 sys.path[:0] = ['src','tests']
 from test_factor_library import task, SignalSkill
 from quant_bench.runner import Run
-from quant_bench.research.mcp import serve
+from quant_bench.research.gateway.mcp_server import serve
 run = Run(task(), SignalSkill(), sys.argv[1], library_dir=sys.argv[2],factor_batch='mcp')
 try: serve(run)
 finally: run.close()

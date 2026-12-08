@@ -36,6 +36,13 @@ def compare_metrics(expected, observed, path="metrics"):
     raise ValueError(f"{path} mismatch: {expected!r} vs {observed!r}")
 
 
+def agent_profile(agent):
+    kind = agent.get("import_path", "").rsplit(":", 1)[-1]
+    if kind == "Configured":
+        return (agent.get("kwargs") or {}).get("profile")
+    return kind.lower()
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("matrix", type=Path)
@@ -57,7 +64,7 @@ def main():
         p.error(
             "metric parity requires a scored record; use --reference with a freeze-only run"
         )
-    for key in ("sha256", "task_id", "evaluator"):
+    for key in ("sha256", "task_id", "evaluator", "rules_sha256"):
         if src.get(key) != expected.get(key):
             p.error(f"reference differs in {key}")
     if (
@@ -68,19 +75,17 @@ def main():
         p.error("choose a job name without path components and at least one attempt")
     task = json.loads((run / "task.json").read_text())
     cfg = json.loads(args.matrix.read_text())
-    names = {"pi": "Pi", "dataelf": "DataElf", "deepseekharness": "DeepSeekHarness"}
-    agent = next(
-        a
-        for a in cfg["agents"]
-        if a["model_name"] == args.model
-        and a["import_path"].endswith(":" + names[src["harness"]])
-    )
+    agent = next((a for a in cfg["agents"] if a.get("model_name") == args.model
+                  and agent_profile(a) == src["harness"]), None)
+    if agent is None:
+        p.error("matrix does not contain the frozen profile and model")
     target = next((entry for entry in cfg["tasks"]
                    if package_id(Path(entry["path"])) == task["id"]), None)
     if target is None:
         p.error(f"matrix does not contain task ID {task['id']}")
     cfg.update(
-        agents=[dict(agent, kwargs={"frozen_run": str(run)})],
+        agents=[dict(agent, import_path="quant_bench.harbor.agents:Configured",
+                     kwargs={"profile": src["harness"], "frozen_run": str(run)})],
         tasks=[target],
         job_name=args.job_name,
         n_attempts=args.attempts,

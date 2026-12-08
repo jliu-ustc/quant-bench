@@ -7,7 +7,7 @@ import time
 from harbor.models.verifier.result import VerifierResult
 from harbor.verifier.base import BaseVerifier
 
-from . import ROOT, frozen_run, load_json, package_id, store_json, task_source
+from . import ROOT, package_config, frozen_run, load_json, package_id, store_json, task_source
 
 
 class QuantBenchVerifier(BaseVerifier):
@@ -29,16 +29,21 @@ class QuantBenchVerifier(BaseVerifier):
                         "--task", str(task_source(task_id)), "--frozen-run", str(frozen),
                         "--output", str(output.resolve()),
                     ]
-                    if os.getenv("QUANT_BENCH_SNAPSHOT_DIR"):
-                        grade_cmd.extend(["--snapshot", os.environ["QUANT_BENCH_SNAPSHOT_DIR"]])
-                    elif os.getenv("QUANT_BENCH_ONLINE") == "1" or not (frozen / "snapshot-ref.json").is_file():
+                    ref = frozen / "snapshot-ref.json"
+                    if ref.exists():
+                        snapshot = load_json(ref)
+                        grade_cmd.extend(["--snapshot", snapshot["snapshot_path"]])
+                    else:
                         grade_cmd.append("--online")
                     process = await asyncio.create_subprocess_exec(
                         *grade_cmd, cwd=ROOT,
                         stdout=log, stderr=asyncio.subprocess.STDOUT,
                     )
                     try:
-                        await process.wait()
+                        config = package_config(self.task.paths.task_dir)
+                        limit = config["verifier"]["timeout_sec"]
+                        contract = load_json(frozen / "task.json")
+                        await asyncio.wait_for(process.wait(), contract["grading_seconds"] if contract["version"] == 2 else limit)
                     finally:
                         if process.returncode is None:
                             process.kill()
@@ -50,8 +55,12 @@ class QuantBenchVerifier(BaseVerifier):
             result["execution"] = load_json(metadata) if metadata.is_file() else {}
             result["execution"]["verification_seconds"] = time.monotonic() - started
             reward = {"submitted": int(result["submitted"]), "scored": int(result["scoring_status"] == "scored")}
-            reward.update({key: value for key, value in (result.get("metrics") or {}).items()
-                           if type(value) in (int, float) and math.isfinite(value)})
+            metric = result.get("primary_metric")
+            metrics = result.get("metrics") or {}
+            if metric and metrics.get(metric) is not None:
+                reward["score"] = metrics[metric]
+            reward.update({key: value for key, value in metrics.items() if key != "mse"
+                           and type(value) in (int, float) and math.isfinite(value)})
             store_json(output / "result.json", result)
             store_json(output / "reward.json", reward)
             return VerifierResult(rewards=reward)

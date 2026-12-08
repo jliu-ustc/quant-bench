@@ -9,7 +9,7 @@ from .progress import TerminalProgress, format_record, print_score_table
 from .diagnostics import diagnostic_text
 from .agent.launch import execute
 from .agent.adapters import ADAPTERS
-from .contracts import DataConflict, DataUnavailable, Task
+from .contracts import DataConflict, DataUnavailable, Task, resolve_task_path
 from .data.akshare_skill import MarketDataPool, OnlineSkill, DEFAULT_MARKET_CONCURRENCY
 from .data.snapshot import LocalSnapshotSkill, LocalSnapshotStore
 from .report import summarize_usage
@@ -48,7 +48,8 @@ def _open_market_backend(args, *, concurrency=DEFAULT_MARKET_CONCURRENCY, progre
     if corpus is None:
         corpus = os.getenv("QUANT_BENCH_RESEARCH_CORPUS") or None
     with LocalSnapshotStore(snap_path, verify_hashes=verify, research_corpus=corpus) as store:
-        yield LocalSnapshotSkill(store), store
+        market_name = getattr(getattr(args, "task_definition", None), "market", "cn")
+        yield LocalSnapshotSkill(store, market=market_name), store
 
 
 def _handle_snapshot(args, parser):
@@ -145,6 +146,8 @@ def _handle_snapshot(args, parser):
 def main():
     parser = argparse.ArgumentParser(prog="quant-bench")
     sub = parser.add_subparsers(dest="command", required=True)
+    from .research.gateway import mcp_server
+    mcp_server.add_arguments(sub.add_parser("gateway", help="Serve standalone research tools without a benchmark"))
     papers = sub.add_parser("papers", help="Build or inspect the offline arXiv corpus")
     papers.add_argument("action", choices=("build", "status", "retry"))
     papers.add_argument("--root", type=Path, help="Research directory containing arxiv/inventory.csv")
@@ -153,7 +156,7 @@ def main():
     papers.add_argument("--activate", action="store_true", help="Run the full Docker regression before switching the operator YAML")
     run = sub.add_parser("run")
     run.add_argument("target", nargs="?", help="Harness name or legacy task YAML")
-    run.add_argument("--task", type=Path, help="Task YAML (default: four-window factor ranking task)")
+    run.add_argument("--task", type=Path, help="Task YAML (default: v2 CN factor task)")
     run.add_argument("--config", type=Path, help="Operator settings YAML")
     run.add_argument("--check-config", action="store_true", help="Check the configuration without starting a run")
     run.add_argument("--model", help="Model identifier for the selected harness")
@@ -164,6 +167,8 @@ def main():
     mcp.add_argument("--config", type=Path, help="Load snapshot and research paths from YAML")
     mcp.add_argument("--runs-dir", type=Path, default=Path("runs"))
     for command in (run, mcp):
+        command.add_argument("--research-online", action="store_true", help="Allow external document lookup without changing the frozen market")
+        command.add_argument("--research-cache", type=Path, help="Optional persistent SQLite research cache")
         command.add_argument("--instruction-file", type=Path, help="Complete public task instruction supplied by the orchestrator")
         command.add_argument("--factor-batch", default=os.getenv("QUANT_BENCH_FACTOR_BATCH") or None)
         command.add_argument("--library-version")
@@ -179,6 +184,15 @@ def main():
     _add_data_options(grade)
 
     harbor = sub.add_parser("harbor", help="Run QuantBench tasks with Harbor").add_subparsers(dest="action", required=True)
+    managed = harbor.add_parser("run", help="Run a named run.yaml profile on a Harbor task or matrix")
+    managed.add_argument("profile", nargs="?", help="Defaults to the selected YAML harness")
+    managed.add_argument("--config", type=Path, default=Path(os.getenv("QUANT_BENCH_CONFIG") or ROOT/"run.yaml"))
+    managed.add_argument("--matrix", type=Path, help="Reuse the task list and replace the agent list")
+    managed.add_argument("--job-name", required=True)
+    managed.add_argument("--jobs-dir", type=Path)
+    managed.add_argument("--model")
+    for command in (run, managed):
+        command.add_argument("--fixed", action="store_true", help="Use original single-run dates and scoring")
     prepare = harbor.add_parser("prepare", help="Generate one Harbor package per task ID")
     for command in (prepare, run, mcp):
         command.add_argument("--skill", default=os.getenv("AKSHARE_SKILL"), help="Additional public market instructions")
@@ -262,6 +276,8 @@ def main():
     summary.add_argument("--runs-dir", type=Path, default=Path("runs"))
     args = parser.parse_args()
 
+    if args.command == "gateway":
+        return mcp_server.start(args)
     if args.command == "papers":
         from .data.builder.paper_library import run as run_papers
         try:
@@ -273,7 +289,13 @@ def main():
         _handle_snapshot(args, parser)
         return
     if args.command == "harbor":
-        if args.action == "prepare":
+        if args.action == "run":
+            from .harbor.profiles import launch_profile
+            try:
+                launch_profile(args)
+            except (ConfigError, OSError, ValueError) as exc:
+                parser.error(diagnostic_text(exc))
+        elif args.action == "prepare":
             from .harbor.tasks import generate
             generate(skill_file=args.skill)
         else:
@@ -285,8 +307,9 @@ def main():
         return
     if args.command == "grade":
         from .grading import grade_run, load_grading_task
+        args.task_definition = load_grading_task(args.task, args.frozen_run)
         with _open_market_backend(args) as (market, store):
-            result = grade_run(load_grading_task(args.task, args.frozen_run), args.frozen_run, args.output, market, snapshot_store=store)
+            result = grade_run(args.task_definition, args.frozen_run, args.output, market, snapshot_store=store)
         print(json.dumps(result, ensure_ascii=False))
         return
     if args.command == "library":
@@ -319,40 +342,45 @@ def main():
         return
     if args.command == "mcp" and args.config:
         try:
-            configure(args)
-        except (ConfigError, OSError, UnicodeError) as exc:
+            configure(args, ADAPTERS)
+        except (ValueError, OSError, UnicodeError) as exc:
             parser.error(str(exc))
     if args.command == "run":
-        if args.target and args.target not in ADAPTERS:
-            if args.task or Path(args.target).suffix.lower() not in {".yaml", ".yml"}:
-                parser.error("expected an agent (" + ", ".join(ADAPTERS) + ") or a task YAML")
-            args.task = Path(args.target)
+        if args.target and Path(args.target).suffix.lower() in {".yaml", ".yml"}:
+            if args.task:
+                parser.error("supply the task only once")
+            args.task, args.target = Path(args.target), None
+        requested = args.target or os.getenv("QUANT_BENCH_AGENT")
+        if not args.config and requested and requested not in ADAPTERS:
+            args.config = Path(os.getenv("QUANT_BENCH_CONFIG") or ROOT/"run.yaml")
         if args.config:
             try:
                 configure(args, ADAPTERS)
                 if args.check_config:
-                    print(format_record("INFO", "配置", f"配置检查通过  {args.agent}  {args.model}  {args.task}"))
+                    from .walk_forward import expand
+                    count = len(expand(args.task_definition, fixed=args.fixed))
+                    limit = f"  max_tokens={args.max_tokens}" if args.max_tokens is not None else ""
+                    print(format_record("INFO", "配置", f"配置检查通过  {args.agent}  {args.model}{limit}  {args.task}  runs={count}"))
                     return
             except (ConfigError, OSError, UnicodeError) as exc:
                 parser.exit(2, format_record("ERROR", "配置", diagnostic_text(f"配置错误（{args.config}）：{exc}")) + "\n")
         else:
             if args.check_config:
                 parser.error("--check-config requires --config")
-            args.agent = args.target if args.target in ADAPTERS else os.getenv("QUANT_BENCH_AGENT") or "dataelf"
+            args.agent = requested or "dataelf"
+            args.adapter = args.agent
             args.runs_dir = args.runs_dir or Path("runs")
             args.dataelf = args.dataelf or os.getenv("DATAELF_BIN", "dataelf")
-        if args.agent not in ADAPTERS:
-            parser.error(f"unknown QUANT_BENCH_AGENT: {args.agent}")
         default_task = os.getenv("QUANT_BENCH_TASK")
         if args.task is None and default_task:
             args.task = Path(default_task)
         if args.task is None:
-            relative = Path("tasks/factor/cn_next_day_rank_001.yaml")
+            relative = Path("examples/factor/cn_daily_001.yaml")
             checkout = Path(__file__).resolve().parents[2] / relative
             args.task = checkout if checkout.is_file() else Path(sysconfig.get_path("data")) / "share/quant-bench" / relative
     try:
         with TerminalProgress(sys.stderr) as progress:
-            progress.agent = {"pi": "Pi", "dataelf": "DataElf", "deepseekharness": "DeepSeek Harness"}.get(getattr(args, "agent", ""), "MCP")
+            progress.agent = {"pi": "Pi", "dataelf": "DataElf", "deepseekharness": "DeepSeek Harness"}.get(getattr(args, "agent", ""), getattr(args, "agent", "MCP"))
             _run(args, progress)
     except KeyboardInterrupt:
         raise SystemExit(130) from None
@@ -363,9 +391,38 @@ def main():
 
 def _run(args, progress):
     task = getattr(args, "task_definition", None) or Task.load(args.task)
+    args.task_definition = task
+    if task.market == "us" and (getattr(args, "online", False) or getattr(args, "data_mode", None) == "online"):
+        raise ValueError("US tasks require a local US snapshot")
     concurrency = getattr(args, "market_data_concurrency", DEFAULT_MARKET_CONCURRENCY)
+    from .walk_forward import aggregate, expand
+    tasks = expand(task, fixed=args.command != "run" or getattr(args, "fixed", False))
+    if len(tasks) > 1 and getattr(args, "instruction_file", None):
+        raise ValueError("A complete instruction file applies to one task only. Use a per-fold YAML or --fixed.")
     with _open_market_backend(args, concurrency=concurrency, progress=progress) as (market, store):
-        _run_task(args, progress, task, market, snapshot_store=store)
+        if len(tasks) == 1:
+            return _run_task(args, progress, task, market, snapshot_store=store)
+        import tempfile
+        from .harbor import store_json
+        args.runs_dir.mkdir(parents=True, exist_ok=True)
+        directory = Path(tempfile.mkdtemp(prefix="wfo-", dir=args.runs_dir))
+        rows = []
+        for fold in tasks:
+            options = argparse.Namespace(**vars(args))
+            options.wfo_group = True
+            options.task_definition = fold
+            options.runs_dir = directory
+            row = _run_task(options, progress, fold, market, snapshot_store=store)
+            rows.append(row)
+            store_json(directory / "walk-forward.json", dict(trials=rows, walk_forward=aggregate(rows)))
+        if args.freeze_only:
+            if any(r["status"] != "frozen" for r in rows):
+                raise SystemExit(1)
+            return
+        summary = aggregate(rows)[0]
+        print(f"WFO · {task.id} · {task.primary_metric} · {summary['quarters']} · 汇总分 {summary['score']} · {directory}")
+        if summary["score"] is None:
+            raise SystemExit(1)
 
 
 def _run_task(args, progress, task, market, *, snapshot_store=None):
@@ -378,15 +435,22 @@ def _run_task(args, progress, task, market, *, snapshot_store=None):
         library_dir=args.library_dir,
         library_version=args.library_version,
         snapshot_store=snapshot_store,
+        research_online=getattr(args, "research_online", False),
+        gpu=getattr(args, "gpu", None), research_cache=getattr(args, "research_cache", None),
     )
     bench.defer_grading = getattr(args, "freeze_only", False)
     if bench.defer_grading or getattr(args, "pin_market", False):
         bench.pin_market()
     instruction_file = getattr(args, "instruction_file", None)
-    if instruction_file is None and not args.skill and args.task.resolve().parent == ROOT / "tasks" / task.kind:
+    if (instruction_file is None and not args.skill
+            and resolve_task_path(args.task).resolve().parent in (ROOT / "tasks" / task.kind, ROOT / "examples" / task.kind)):
         packages = ROOT / "harbor" / "tasks"
         package = (packages / task.id).resolve()
         if package.parent == packages and (package / "instruction.md").is_file():
+            if task.walk_forward_fold:
+                from .harbor import task_source
+                if Task.load(task_source(task.id)).model_dump() != task.model_dump():
+                    raise ValueError("Stale WFO task package. Run quant-bench harbor prepare.")
             instruction_file = package / "instruction.md"
     if instruction_file is not None:
         bench.task_instruction = instruction_file.read_text(encoding="utf-8")
@@ -403,7 +467,7 @@ def _run_task(args, progress, task, market, *, snapshot_store=None):
             bench.research.resolve_image()
         stage = "research"
         if args.command == "mcp":
-            from .research.mcp import serve
+            from .research.gateway.mcp_server import serve
             result = serve(bench, skill_file=args.skill)
             bench.report.notify("finished", status=result["status"], submitted=result["submitted"],
                                 failure_stage=result.get("failure_stage"), failure_tool=result.get("failure_tool"), error=result.get("error"))
@@ -433,6 +497,10 @@ def _run_task(args, progress, task, market, *, snapshot_store=None):
     bench.report.notify("finished", status=result["status"], submitted=result["submitted"],
                         failure_stage=result.get("failure_stage"), failure_tool=result.get("failure_tool"), error=result.get("error"),
                         agent_error=result.get("agent_error"))
+    if getattr(args, "wfo_group", False):
+        if result["status"] == "scored":
+            print_score_table(result, sys.stdout, log_path=bench.report.log_path, run_path=bench.report.path)
+        return dict(result, harness=args.agent, model=args.model, run=bench.report.path.name)
     if bench.defer_grading and result["status"] == "frozen":
         return
     if result["status"] != "scored":

@@ -5,7 +5,6 @@ from numbers import Real
 import sys
 from pathlib import Path
 
-import pandas as pd
 
 reply = os.fdopen(os.dup(1), "w", buffering=1)
 with open(os.devnull, "w") as devnull:
@@ -15,12 +14,21 @@ os.chdir("/bundle")
 sys.path.insert(0, str(Path.cwd()))
 from predict import predict
 
-records = []
-for line in sys.stdin:
+market = MarketHistory()
+for line in sys.stdin.buffer:
     request = json.loads(line)
-    records.extend(request["rows"])
-    history = pd.DataFrame.from_records(records)
+    if "since" in request:
+        import numpy as np
+        size = len(request["ids"]) * len(request["cols"]) * 4
+        data = np.frombuffer(sys.stdin.buffer.read(size), dtype="<f4").reshape(-1, len(request["cols"]))
+        delta = pd.DataFrame(data, columns=request["cols"])
+        delta.insert(0, "date", request["dates"])
+        delta.insert(0, "symbol", request["ids"])
+        history = market.window(delta, request["since"])
+    else:
+        history = market.advance(request.pop("rows"))
     values = predict(history, request["as_of"], request["symbols"])
+    del history
     if not isinstance(values, dict) or set(values) != set(request["symbols"]):
         raise ValueError("wrong symbol coverage")
     scores = {}

@@ -11,6 +11,7 @@ from pathlib import Path
 
 from harbor.agents.base import BaseAgent
 
+from ..agent.supervision import wait_for_agent
 from . import ROOT, frozen_run, load_json, package_id, store_json, task_source
 
 
@@ -19,23 +20,62 @@ class QuantAgent(BaseAgent):
         self.frozen_run = Path(frozen_run).resolve() if frozen_run else None
         super().__init__(*args, **kwargs)
 
+    @property
+    def profile_name(self):
+        return self.name()
+
     def version(self):
         return "1"
 
     async def setup(self, environment):
         pass
 
-    def command(self, task, options):
-        model = self.model_name
-        if not model:
+    async def launch(self, task, directory, instruction):
+        """Harbor owns the native process. The service only holds the MCP session."""
+        if not self.model_name and self.name() not in ("external", "configured"):
             raise ValueError("select a model")
-        if self.name() != "deepseekharness" and "/" not in model:
-            model = "pjlab/" + model
-        if self.name() == "deepseekharness":
-            model = model.removeprefix("pjlab/")
-        return [os.environ["QB_PYTHON"], "-B", "-m", "quant_bench.cli", "run",
-                self.name(), "--config", str(ROOT / "run.yaml"), "--task", str(task),
-                "--model", model, *options], {}
+        with (directory / "console.log").open("wb") as log:
+            service = await asyncio.create_subprocess_exec(
+                os.environ["QB_PYTHON"], "-B", "-m", "quant_bench.harbor.session",
+                str(task), str(directory), self.profile_name, self.model_name or "",
+                cwd=ROOT, env={**os.environ, "PYTHONPATH": str(ROOT / "src")},
+                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                stderr=log, limit=2**20)
+            proc, status = None, "agent_error"
+            try:
+                service.stdin.write((json.dumps(getattr(self, "argv", None)) + "\n").encode())
+                line = await service.stdout.readline()
+                if not line:
+                    raise RuntimeError(f"MCP session failed, see {directory}/console.log")
+                launch = json.loads(line)
+                root = Path(launch["workspace"]).parent
+                with (root / "agent.log").open("wb") as out, (root / "stderr").open("wb") as err, instruction.open("rb") as prompt:
+                    proc = await asyncio.create_subprocess_exec(
+                        *launch["argv"], cwd=launch["workspace"], env=launch["env"],
+                        stdin=prompt if launch["stdin_prompt"] else asyncio.subprocess.DEVNULL,
+                        stdout=out, stderr=err, start_new_session=True)
+                    status = await wait_for_agent(proc, service.stdout, launch["remaining"])
+            finally:
+                if proc is not None:
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    await proc.wait()
+                if service.returncode is None:
+                    try:
+                        service.stdin.write((status + "\n").encode())
+                        await service.stdin.drain()
+                    except (ConnectionError, BrokenPipeError):
+                        pass
+                    service.stdin.close()
+                try:
+                    await asyncio.wait_for(service.wait(), 45)
+                except asyncio.TimeoutError:
+                    service.kill()
+                    await service.wait()
+            if service.returncode:
+                raise RuntimeError(f"session exit {service.returncode}, see {directory}/console.log")
 
     async def run(self, instruction, environment, context):
         task_id = package_id(Path(environment.environment_dir).parent)
@@ -50,43 +90,12 @@ class QuantAgent(BaseAgent):
         else:
             public_instruction = directory / "instruction.md"
             public_instruction.write_text(instruction, encoding="utf-8")
-            options = ["--runs-dir", str(runs), "--library-dir",
-                       os.getenv("QB_HARBOR_FACTOR_LIBRARY", str(ROOT / "factor-library")),
-                       "--instruction-file", str(public_instruction), "--freeze-only"]
-            if task.parent.name == "factor" and os.getenv("QB_HARBOR_FACTOR_BATCH"):
-                options.extend(["--factor-batch", os.environ["QB_HARBOR_FACTOR_BATCH"]])
-            if os.getenv("QUANT_BENCH_SNAPSHOT_DIR"):
-                options.extend(["--snapshot", os.environ["QUANT_BENCH_SNAPSHOT_DIR"]])
-            elif os.getenv("QUANT_BENCH_ONLINE") == "1":
-                options.append("--online")
-            cmd, extra_env = self.command(task, options)
-            with (directory / "console.log").open("wb") as log, public_instruction.open("rb") as prompt:
-                proc = await asyncio.create_subprocess_exec(
-                    *cmd,
-                    cwd=ROOT, env={**os.environ, **extra_env}, stdin=prompt,
-                    stdout=log,
-                    stderr=asyncio.subprocess.STDOUT,
-                    start_new_session=True,
-                )
-                try:
-                    await proc.wait()
-                finally:
-                    if proc.returncode is None:
-                        os.killpg(proc.pid, signal.SIGINT)
-                        try:
-                            await asyncio.wait_for(proc.wait(), 15)
-                        except TimeoutError:
-                            os.killpg(proc.pid, signal.SIGKILL)
-                            await proc.wait()
+            await self.launch(task, directory, public_instruction)
             run = frozen_run(directory.parent, task_id)
             if run is None:
-                if proc.returncode:
-                    raise RuntimeError(f"harness exited {proc.returncode}; see {directory}/console.log")
-                return
+                raise RuntimeError(f"missing session result, see {directory}/console.log")
         result = load_json(run / "result.json")
-        if not self.frozen_run and proc.returncode and not result.get("submitted"):
-            raise RuntimeError(f"harness exited {proc.returncode}; see {directory}/console.log")
-        if self.frozen_run and result.get("harness") != self.name():
+        if self.frozen_run and result.get("harness") != self.profile_name:
             raise ValueError("frozen harness does not match Harbor agent")
         events = [
             json.loads(s) for s in (run / "events.jsonl").read_text().splitlines()
@@ -97,7 +106,7 @@ class QuantAgent(BaseAgent):
         )
         ended = time.time()
         metadata = {
-            "harness": self.name(),
+            "harness": self.profile_name,
             "model": self.model_name,
             "status": result["status"],
             "tool_counts": dict(counts),
@@ -118,6 +127,24 @@ class QuantAgent(BaseAgent):
         store_json(directory / "execution.json", metadata)
 
 
+class Configured(QuantAgent):
+    """Select an operator-owned YAML profile. Harbor never needs its credentials."""
+
+    def __init__(self, *args, profile, **kwargs):
+        super().__init__(*args, **kwargs)
+        if not isinstance(profile, str) or not profile:
+            raise ValueError("expected a named run.yaml profile")
+        self._profile = profile
+
+    @property
+    def profile_name(self):
+        return self._profile
+
+    @staticmethod
+    def name():
+        return "configured"
+
+
 class External(QuantAgent):
     """Launch a tool-scoped external harness with the public prompt on stdin."""
 
@@ -130,12 +157,6 @@ class External(QuantAgent):
     @staticmethod
     def name():
         return "external"
-
-    def command(self, task, options):
-        server = {"command": os.environ["QB_PYTHON"],
-                  "args": ["-m", "quant_bench.cli", "mcp", str(task), *options]}
-        return self.argv, {"QUANT_BENCH_MCP": json.dumps(server),
-                           "QUANT_BENCH_MODEL": self.model_name or ""}
 
 
 class Pi(QuantAgent):

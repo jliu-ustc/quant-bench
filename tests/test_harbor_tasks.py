@@ -4,8 +4,11 @@ import tempfile
 import unittest
 from datetime import date
 from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import patch
+from quant_bench.runner import Run
+from test_benchmark import TestSkill
+from unittest.mock import Mock, patch
+
+import pandas as pd
 
 import yaml
 from mcp import Client
@@ -14,7 +17,7 @@ from quant_bench import harbor as harbor_site
 from quant_bench.harbor import tasks as harbor_tasks
 from quant_bench.contracts import Task
 from quant_bench.harbor import frozen_run
-from quant_bench.research.mcp import build_server
+from quant_bench.research.gateway.mcp_server import build_server
 from quant_bench.research.protocol import instructions
 from test_benchmark import sample
 
@@ -72,7 +75,7 @@ class HarborTaskIdentityTests(unittest.TestCase):
     def test_published_configs_run_from_a_relocated_checkout(self):
         checkout = Path(__file__).resolve().parents[1]
         destination = self.root / "moved checkout"
-        for name in ("harbor", "tasks"):
+        for name in ("harbor", "tasks", "examples"):
             shutil.copytree(checkout / name, destination / name)
         with patch.object(harbor_site, "ROOT", destination):
             for name in ("harbor-matrix.json", "harbor-pi-portfolio.json"):
@@ -84,6 +87,17 @@ class HarborTaskIdentityTests(unittest.TestCase):
                     source = harbor_site.task_source(task_id)
                     self.assertEqual(yaml.safe_load(source.read_text())["id"], task_id)
 
+    def test_example_origin_and_cross_directory_duplicate_ids(self):
+        path = self.add_task("factor", "demo.yaml", "demo")
+        example = self.root / "examples/factor/demo.yaml"
+        example.parent.mkdir(parents=True)
+        path.rename(example)
+        harbor_tasks.generate()
+        self.assertEqual(harbor_site.task_source("demo"), example)
+        self.add_task("factor", "other.yaml", "demo")
+        with self.assertRaisesRegex(ValueError, "duplicate task ID"):
+            harbor_tasks.generate()
+
     def test_published_guide_is_forwarded_only_once(self):
         path = self.add_task("portfolio", "allocation.yaml", "portfolio-a")
         guide = self.root / "guide.md"
@@ -93,7 +107,9 @@ class HarborTaskIdentityTests(unittest.TestCase):
         task = Task.load(path)
         self.assertEqual(prompt, instructions(task, skill_file=guide))
         self.assertEqual(prompt.count(guide.read_text()), 1)
-        run = SimpleNamespace(task=task, research=None, materials=None, task_instruction=prompt)
+        run = Run(task, TestSkill(), self.root / "runs")
+        self.addCleanup(run.close)
+        run.task_instruction = prompt
         guide.unlink()
         self.assertEqual(build_server(run, skill_file=guide).instructions, prompt)
 
@@ -118,13 +134,24 @@ class PublishedPromptTests(unittest.IsolatedAsyncioTestCase):
     async def test_official_prompts_match_mcp_and_exclude_private_periods(self):
         root = harbor_site.ROOT
         for kind in ("factor", "portfolio", "prediction"):
-            paths = sorted(p for p in (root / "tasks" / kind).iterdir() if p.suffix in {".yaml", ".yml"})
+            paths = sorted(p for group in ("tasks", "examples")
+                           for p in (root / group / kind).glob("*") if p.suffix in {".yaml", ".yml"})
             self.assertTrue(paths, kind)
             for path in paths:
                 with self.subTest(task=path.stem):
                     task = Task.load(path)
                     published = (root / "harbor/tasks" / task.id / "instruction.md").read_bytes()
-                    run = SimpleNamespace(task=task, research=kind == "prediction", materials=bool(task.research_sources))
+                    store = None
+                    if task.dynamic_universe:
+                        # MCP initialization only needs a training calendar and point-in-time members.
+                        store = Mock(snapshot_id="prompt", snapshot_sha256="0"*64, research_store=None)
+                        dates = pd.bdate_range(*task.train)
+                        store.calendar.return_value = dates
+                        name = "AAPL" if task.market == "us" else "sh600000"
+                        store.membership_panel.return_value = pd.DataFrame({name: True}, index=dates)
+                    run = Run(task, TestSkill(), self.enterContext(tempfile.TemporaryDirectory()),
+                              snapshot_store=store, library_dir=self.enterContext(tempfile.TemporaryDirectory()))
+                    self.addCleanup(run.close)
                     for supplied in (None, published.decode("utf-8")):
                         run.task_instruction = supplied
                         async with Client(build_server(run), mode="legacy") as client:

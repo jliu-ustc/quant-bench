@@ -9,20 +9,8 @@ from qlib.data import ops
 from qlib.data.base import Expression
 from qlib.utils import parse_field
 
-from quant_bench.contracts import MissingCapability
+from .factor import vwap
 from .qlib_data import PanelField
-
-
-def vwap(bars):
-    # AKShare stock_zh_a_hist_sina declares amount in yuan and volume in shares.
-    if "amount" not in bars:
-        raise MissingCapability("Alpha158 requires amount in CNY from stock_zh_a_hist_sina")
-    amount = pd.to_numeric(bars.amount, errors="coerce")
-    traded = bars.volume.gt(0)
-    values = amount / bars.volume.where(traded)
-    if (traded & (~np.isfinite(values) | (values <= 0))).any():
-        raise MissingCapability("Alpha158 requires a valid traded amount for each positive-volume bar")
-    return values * bars.get("hfq_factor", 1.0)
 
 
 def _use_panel(node):

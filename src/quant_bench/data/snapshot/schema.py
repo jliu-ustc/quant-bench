@@ -48,28 +48,11 @@ MARKET_DAILY_SCHEMA = pa.schema([
     pa.field("source_row_missing", pa.bool_(), nullable=False),
 ])
 
-CORPORATE_ACTIONS_SCHEMA = pa.schema([
-    pa.field("market", pa.dictionary(pa.int16(), pa.string()), nullable=False),
-    pa.field("symbol", pa.dictionary(pa.int32(), pa.string()), nullable=False),
-    pa.field("ex_date", pa.date32(), nullable=False),
-    pa.field("record_date", pa.date32(), nullable=False),
-    pa.field("pay_date", pa.date32()),
-    pa.field("share_credit_date", pa.date32()),
-    pa.field("listing_date", pa.date32()),
-    pa.field("listing_source", pa.string()),
-    pa.field("ann_date", pa.date32(), nullable=True),
-    pa.field("report_period", pa.string(), nullable=True),
-    pa.field("dividend_type", pa.string(), nullable=True),
-    # Stored as decimal strings to avoid float rounding drift during Decimal reconciliation
-    pa.field("cash_per_share", pa.string(), nullable=False),
-    pa.field("shares_per_share", pa.string(), nullable=False),
-    pa.field("bonus_per_10", pa.string(), nullable=True),
-    pa.field("transfer_per_10", pa.string(), nullable=True),
-    pa.field("cash_per_10", pa.string(), nullable=True),
-    pa.field("holder_shares_per_share", pa.string(), nullable=True),
-    pa.field("is_restructuring", pa.bool_(), nullable=True),
-    pa.field("allocation_basis", pa.string(), nullable=True),
-])
+# Optional, manifest-bound supplement. Existing daily tables retain their v2 schema.
+VWAP_FILE = "market/vwap_supplement.parquet"
+VWAP_SCHEMA = pa.schema([
+    MARKET_DAILY_SCHEMA.field(name) for name in ("market", "symbol", "date")
+] + [pa.field("raw_vwap", pa.float64(), nullable=False)])
 
 SUSPENSIONS_SCHEMA = pa.schema([
     pa.field("market", pa.dictionary(pa.int16(), pa.string()), nullable=False),
@@ -89,13 +72,6 @@ UNIVERSE_MEMBERSHIP_SCHEMA = pa.schema([
     pa.field("end_date", pa.date32(), nullable=False),
 ])
 
-UNIVERSE_WEIGHTS_SCHEMA = pa.schema([
-    pa.field("universe", pa.dictionary(pa.int16(), pa.string()), nullable=False),
-    pa.field("date", pa.date32(), nullable=False),
-    pa.field("symbol", pa.dictionary(pa.int32(), pa.string()), nullable=False),
-    pa.field("weight", pa.float64(), nullable=False),
-])
-
 STOCK_META_PIT_SCHEMA = pa.schema([
     pa.field("market", pa.dictionary(pa.int16(), pa.string()), nullable=False),
     pa.field("symbol", pa.dictionary(pa.int32(), pa.string()), nullable=False),
@@ -107,32 +83,12 @@ STOCK_META_PIT_SCHEMA = pa.schema([
     pa.field("is_st", pa.bool_(), nullable=False),
 ])
 
-FUNDAMENTALS_PIT_SCHEMA = pa.schema([
-    pa.field("market", pa.dictionary(pa.int16(), pa.string()), nullable=False),
-    pa.field("symbol", pa.dictionary(pa.int32(), pa.string()), nullable=False),
-    pa.field("available_at", pa.string(), nullable=False),
-    pa.field("effective_date", pa.date32(), nullable=False),
-    pa.field("report_date", pa.date32(), nullable=True),
-    pa.field("report_pub_date", pa.date32(), nullable=True),
-    pa.field("total_shares", pa.int64(), nullable=True),
-    pa.field("total_mv", pa.float64(), nullable=True),
-    pa.field("circ_mv", pa.float64(), nullable=True),
-    pa.field("pe_ttm", pa.float64(), nullable=True),
-    pa.field("pb", pa.float64(), nullable=True),
-    pa.field("ps_ttm", pa.float64(), nullable=True),
-    pa.field("roe", pa.float64(), nullable=True),
-    pa.field("roe_ttm_proxy", pa.float64(), nullable=True),
-])
-
 TABLE_SCHEMAS: dict[str, pa.Schema] = {
     "market/calendar.parquet": CALENDAR_SCHEMA,
     "market/market_daily.parquet": MARKET_DAILY_SCHEMA,
-    "market/corporate_actions.parquet": CORPORATE_ACTIONS_SCHEMA,
     "market/suspensions.parquet": SUSPENSIONS_SCHEMA,
     "market/universe_membership.parquet": UNIVERSE_MEMBERSHIP_SCHEMA,
-    "market/universe_weights.parquet": UNIVERSE_WEIGHTS_SCHEMA,
     "market/stock_meta_pit.parquet": STOCK_META_PIT_SCHEMA,
-    "market/fundamentals_pit.parquet": FUNDAMENTALS_PIT_SCHEMA,
 }
 
 REQUIRED_MARKET_FILES = (
@@ -177,7 +133,7 @@ class SnapshotCoverage(StrictModel):
 
 
 class SnapshotManifest(StrictModel):
-    schema_version: Literal[1, 2] = SNAPSHOT_SCHEMA_VERSION
+    schema_version: Literal[2] = SNAPSHOT_SCHEMA_VERSION
     kind: Literal["snapshot", "cutoff_view"] = "snapshot"
     snapshot_id: str = Field(min_length=1, max_length=128)
     built_at_utc: str

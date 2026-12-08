@@ -1,5 +1,6 @@
 """Daily target-weight backtest on backward-adjusted open and close returns."""
 import math
+from contextlib import nullcontext
 
 import numpy as np
 import pandas as pd
@@ -12,15 +13,18 @@ from .metrics import performance
 PRICE_LIMIT_ATOL = 1e-9  # Absolute tolerance in CNY per share.
 
 
-def _targets(worker, state, symbols, current, rules):
-    requested = worker.call("weights", state)
+def _targets(requested, state, symbols, current, rules, *, drift=False):
     if not isinstance(requested, dict) or requested.keys() - state["weights"].keys():
         raise CandidateError("invalid weight map")
-    if any(type(w) not in (int, float) or not math.isfinite(w) or not 0 <= w <= rules.max_weight
-           for w in requested.values()) or sum(requested.values()) > 1 + 1e-9:
+    tolerance = 1e-8 if drift else 1e-9
+    if any(type(w) not in (int, float) or not math.isfinite(w) for w in requested.values()):
+        raise CandidateError("invalid weight map")
+    target = np.array([requested.get(s, 0.0) for s in symbols], dtype=float)
+    cap = np.maximum(current, rules.max_weight) if drift else rules.max_weight
+    if np.any(target < (-tolerance if drift else 0)) or np.any(target > cap + (tolerance if drift else 0)) or target.sum() > 1 + tolerance:
         raise CandidateError("budget or position cap exceeded")
-    target = np.array([requested.get(s, 0.0) for s in symbols])
-    if np.abs(target - current).sum() > rules.max_turnover + 1e-9:
+    target = np.maximum(0., target)
+    if np.abs(target - current).sum() > rules.max_turnover + tolerance:
         raise CandidateError("turnover cap exceeded")
     return target
 
@@ -31,12 +35,21 @@ def _quote(panel, column, index, symbols, default=np.nan):
     return panel[column].unstack("symbol").reindex(index=index, columns=symbols).to_numpy(dtype=float)
 
 
-def score(source, panel, period, rules, confirm_halt=None):
+def score(source, panel, period, rules, confirm_halt=None, *, strategy=None, signals=None, output=None,
+          rebalance_every=1):
+    """The optional cadence applies only to discretionary decisions, counted in sessions."""
+    daily = strategy is not None
+    if type(rebalance_every) is not int or rebalance_every < 1 or (not daily and rebalance_every != 1):
+        raise ValueError("rebalance_every requires a positive session count and a daily strategy")
     close = panel.close.unstack("symbol").sort_index()
     symbols = close.columns
     dates = close.loc[str(period[0]):str(period[1])].index
-    history = close.pct_change(fill_method=None)
-    forecasts = -close.pct_change(5, fill_method=None)
+    if not daily:
+        # Only archived version-1 weights(state) tasks used this input.
+        from .baselines import legacy_inputs
+        history, forecasts = legacy_inputs(close)
+    membership = (panel.in_universe.unstack("symbol").loc[dates, symbols].to_numpy(dtype=bool)
+                  if "in_universe" in panel else None)
     opening = _quote(panel, "open", dates, symbols)
     closing = close.loc[dates].to_numpy(dtype=float)
     raw_open = _quote(panel, "raw_open", dates, symbols)
@@ -50,14 +63,37 @@ def score(source, panel, period, rules, confirm_halt=None):
     holdings = np.zeros(len(symbols))  # Market values at the last close.
     nav, turnover = [cash], []
     last_close = closing[0].copy()
-    with Worker(source) as worker:
+    fills = {}
+    ledger = []
+    open_navs = []
+    fees = 0.
+    with (nullcontext(strategy) if daily else Worker(source)) as worker:
         for i in range(1, len(dates)):
             day, following = dates[i - 1], dates[i]
             current = holdings / nav[-1]
-            state = {"date": str(day.date()), "cash": cash, "weights": dict(zip(symbols, current)),
-                     "limits": rules.model_dump(), "predictions": forecasts.loc[day].dropna().to_dict(),
-                     "history": {s: history.loc[:day, s].dropna().tail(20).tolist() for s in symbols}}
-            target = _targets(worker, state, symbols, current, rules)
+            terminal = daily and i == len(dates) - 1
+            active = membership[i - 1] if membership is not None else slice(None)
+            eligible = symbols[active]
+            state = {"cash": float(cash), "weights": dict(zip(eligible, current[active].tolist()))}
+            if membership is not None:
+                # Pending exits are part of NAV but cannot be targeted or recycled as cash.
+                state["exit_weights"] = {symbols[j]: float(current[j])
+                                         for j in np.flatnonzero(~active & (holdings > 0))}
+            scheduled = (i - 1) % rebalance_every == 0
+            if not terminal and scheduled:
+                if daily:
+                    state.update(nav=float(nav[-1]), fills=fills)
+                    signal = None if signals is None else (signals.loc[day].dropna().to_dict() if day in signals.index else {})
+                    if signal is not None and membership is not None:
+                        signal = {s: v for s, v in signal.items() if s in state["weights"]}
+                    requested = worker(day, state, rules.model_dump(), signal)
+                else:
+                    state.update(date=str(day.date()), limits=rules.model_dump(),
+                                 predictions=forecasts.loc[day].dropna().to_dict(),
+                                 history={s: history.loc[:day, s].dropna().tail(20).tolist() for s in symbols})
+                    requested = worker.call("weights", state)
+                target = np.zeros(len(symbols))
+                target[active] = _targets(requested, state, eligible, current[active], rules, drift=daily)
 
             # Overnight returns belong to yesterday's holdings. Unquoted positions keep their last mark.
             valid_open = np.isfinite(opening[i]) & (opening[i] > 0) & ~halted[i]
@@ -65,13 +101,27 @@ def score(source, panel, period, rules, confirm_halt=None):
             held = holdings > 0
             holdings[held] *= mark[held] / last_close[held]
             opening_nav = cash + holdings.sum()
-            delta = target * opening_nav - holdings
+            if terminal:
+                # Mark at the last open. Do not open a position without its exit window.
+                nav.append(opening_nav)
+                break
+            open_navs.append(opening_nav)
+            # Only the exchange simulator sees the next session's changes. Cancel buys
+            # and attempt forced liquidation on exit, subject to normal execution friction.
+            exit_order = ~membership[i] if membership is not None else np.zeros(len(symbols), dtype=bool)
+            if scheduled:
+                delta = np.where(exit_order, 0., target * opening_nav) - holdings
+            else:
+                # Hold shares through price gaps. Reapplying close weights here would
+                # create real trades. Removed names still go through the normal exit path.
+                delta = np.where(exit_order, -holdings, 0.)
+                target = np.where(exit_order, 0., holdings / opening_nav)
             wants_trade = np.abs(delta) > opening_nav * 1e-12
             upper_applies = limited[i] & np.isfinite(upper[i]) & (upper[i] > 0)
             lower_applies = limited[i] & np.isfinite(lower[i]) & (lower[i] > 0)
             needs_raw = ((delta > 0) & upper_applies) | ((delta < 0) & lower_applies)
             tradable = valid_open & (~needs_raw | (np.isfinite(raw_open[i]) & (raw_open[i] > 0)))
-            for j in np.flatnonzero(wants_trade & ~tradable & ~halted[i]):
+            for j in np.flatnonzero(wants_trade & ~tradable & ~halted[i] & ~exit_order):
                 if not (confirm_halt and confirm_halt(symbols[j], following, bool(missing[i, j]))):
                     raise MissingCapability(f"{symbols[j]} {following.date()}: missing valid execution open")
 
@@ -86,10 +136,30 @@ def score(source, panel, period, rules, confirm_halt=None):
             cash = max(0.0, cash - buys.sum() * (1 + rules.buy_fee))
             holdings = np.maximum(0.0, holdings + buys - sells)
 
+            if daily:
+                reported = active if membership is None else active | (buys > 0) | (sells > 0)
+                fills = dict(zip(symbols[reported], (buys - sells)[reported].tolist()))
+                fees += buys.sum() * rules.buy_fee + sells.sum() * rules.sell_fee
+                if output is not None:
+                    ledger.extend((day, following, s, current[j], target[j], buys[j], sells[j], opening_nav)
+                                  for j, s in enumerate(symbols)
+                                  if membership is None or reported[j] or current[j] > 0)
             end_mark = np.where(np.isfinite(closing[i]) & (closing[i] > 0) & ~halted[i], closing[i], mark)
             held = holdings > 0
             holdings[held] *= end_mark[held] / mark[held]
             last_close = end_mark
             nav.append(cash + holdings.sum())
             turnover.append((buys.sum() + sells.sum()) / opening_nav)
-    return performance(nav, turnover)
+    if not daily:
+        return performance(nav, turnover)
+    # Rebase daily P&L on execution opens; fees at an open belong to the new position.
+    result = performance([rules.initial_cash, *open_navs[1:], nav[-1]], turnover)
+    result["fees"] = float(fees)
+    if membership is not None:
+        result["unliquidated_exits"] = {symbols[j]: float(holdings[j])
+                                        for j in np.flatnonzero(~membership[-1] & (holdings > 0))}
+    if output is not None:
+        pd.DataFrame(ledger, columns=["date", "execution_date", "symbol", "previous_weight",
+                     "target_weight", "buy", "sell", "open_nav"]).to_parquet(output / "trades.parquet", index=False)
+        pd.DataFrame({"date": dates[1:], "nav": [*open_navs, nav[-1]]}).to_parquet(output / "nav.parquet", index=False)
+    return result

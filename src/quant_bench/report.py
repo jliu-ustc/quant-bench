@@ -26,7 +26,21 @@ def summarize_usage(directory, *, include_scores=False):
     reports = 0
     scores = {}
     unversioned = 0
-    for path in directory.glob("*/result.json"):
+    paths = list(directory.glob("*/result.json"))
+    rolling = []
+    manifests = list(directory.glob("wfo-*/walk-forward.json"))
+    if (directory / "walk-forward.json").is_file():
+        manifests.append(directory / "walk-forward.json")
+    for manifest in manifests:
+        bundle = json.loads(manifest.read_text())
+        if "trials" not in bundle:  # Harbor stores its own per-trial records.
+            continue
+        if manifest.parent != directory:
+            paths.extend(manifest.parent.glob("*/result.json"))
+        if include_scores:
+            rolling.extend(dict(item, directory=manifest.parent.name)
+                           for item in bundle["walk_forward"])
+    for path in paths:
         result = json.loads(path.read_text())
         # Harbor job summaries share the runs directory with native results.
         if "n_total_trials" in result and "stats" in result and "task_id" not in result:
@@ -95,6 +109,8 @@ def summarize_usage(directory, *, include_scores=False):
     summary = {"runs_with_result": reports, "usage_by_source": by_source,
             "runs_without_usage": missing_usage, "runs_with_unattributed_usage": unknown_source}
 
+    if rolling:
+        summary["walk_forward"] = rolling
     if include_scores:
         for versions in scores.values():
             for version_group in versions.values():

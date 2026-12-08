@@ -1,11 +1,12 @@
 """Persist call metadata without copying free-form arguments or provider responses."""
 import re
 from .contracts import PYTHON_BUDGET_EXHAUSTED
-from .data.policy import BARS, FIELDS
+from .data.policy import FIELDS
 from .report import fingerprint
 
-TOOLS = {"list_reference_factors", "search_research", "read_research", "run_python", "search_interfaces", "describe_interface", "get_data", "aggregate_result",
-         "compute_result", "trial", "submit_final"}
+TOOLS = {"submit_gpu_job", "get_gpu_job", "wait_gpu_job", "cancel_gpu_job", "list_reference_factors", "run_python", "trial", "submit_final", "search_papers", "search_news",
+         "browse_code", "read_document", "get_market_bars", "get_trading_calendar", "get_symbol_meta",
+         "get_universe_members", "aggregate_result", "compute_result", "summarize_market_bars"}
 
 
 def request_summary(args):
@@ -17,22 +18,23 @@ def request_summary(args):
             summary[key] = value if isinstance(value, str) and re.fullmatch(pattern, value) else "<invalid>"
     if "columns" in args and isinstance(args["columns"], list):
         summary["columns"] = [v if v in FIELDS else "<unknown>" for v in args["columns"][:16]]
-    for k, allowed in (("column", FIELDS), ("interface", (BARS,)),
+    for k, allowed in (("column", FIELDS),
                        ("operation", ("mean","min","max","sum","std","count"))):
         if k in args:
             summary[k] = args[k] if args[k] in allowed else "<unknown>"
-    if args.get("keyword") == "":
-        summary["keyword"] = ""
     return summary
 
 
 def safe_error(exc):
     # Worker exceptions, bad dates and Python type errors can echo arbitrary input.
+    if getattr(exc, "code", None) == "REJECT_INVALID_DATE":
+        return "invalid ISO date"
     msg = str(exc)
     fixed = {PYTHON_BUDGET_EXHAUSTED, "use a task symbol followed by optional keywords", "versioned PDF unavailable", "unavailable research part", "research source disabled", "invalid research query", "invalid research offset",
              "invalid research cutoff", "unknown research result", "search from offset zero first", "Queries must use a task symbol and dates within training.", "unknown or empty field selection",
              "unknown interface", "unknown result or column", "unknown result", "unsupported aggregation",
              "invalid formula syntax", "unknown field, operator or unsupported syntax",
+             "quantile must be a numeric literal in [0,1]",
              "window must be a positive literal in [1,252]", "no valid cross-sectional ranks",
              "budget or position cap exceeded", "turnover cap exceeded", "invalid weight map",
              "missing or oversized candidate", "invalid formula length or field",

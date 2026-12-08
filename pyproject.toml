@@ -6,6 +6,8 @@ name = "quant-bench"
 version = "0.1.0"
 requires-python = ">=3.11.5"
 dependencies = ["pyqlib==0.9.7", "baostock==0.9.4", "aktools==0.1.12", "requests", "rich>=13", "urllib3>=2,<3", "beautifulsoup4", "lxml", "pypdf>=5", "openreview-py>=2.9.4,<3", "anyio>=4,<5", "mcp>=2.3,<3", "pandas>=2.1", "pyarrow>=15", "numpy", "scipy","pyyaml","pydantic>=2.7"]
+[project.optional-dependencies]
+us = ["exchange-calendars>=4.5,<5", "curl-cffi>=0.7", "akshare", "mini-racer"]
 [project.scripts]
 quant-bench = "quant_bench.cli:main"
 [tool.setuptools.packages.find]
@@ -13,9 +15,10 @@ where = ["src"]
 [tool.setuptools.package-data]
 "quant_bench" = ["factor_seeds.json"]
 "quant_bench.agent" = ["*.ts", "*.mjs", "skills/*/SKILL.md"]
-"quant_bench.research" = ["Dockerfile"]
+"quant_bench.research" = ["Dockerfile", "Dockerfile.v1", "requirements-v2.txt"]
 "quant_bench.harbor" = ["test.sh"]
 
+"quant_bench.data.market" = ["sp500.csv", "us_security_events.csv", "us_trading_stops.csv"]
 "quant_bench.data.builder" = ["index_changes.json"]
 "quant_bench.data.papers" = ["LICENSE"]
 
@@ -23,6 +26,13 @@ where = ["src"]
 "share/quant-bench/tasks/factor" = ["tasks/factor/*.yaml"]
 "share/quant-bench/tasks/portfolio" = ["tasks/portfolio/*.yaml"]
 
-"share/quant-bench/factor-library/research" = ["factor-library/research/seed_5488f5244c3442f65b01e871ae11361c12fa3c85f129f94a2eea02e8f24ca28a.json"]
+"share/quant-bench/factor-library/research" = ["factor-library/research/mining-v1.json", "factor-library/research/mining-wfo-v1.json", "factor-library/research/seed_5488f5244c3442f65b01e871ae11361c12fa3c85f129f94a2eea02e8f24ca28a.json"]
 "share/quant-bench/factor-library" = ["factor-library/alpha158.json"]
+"share/quant-bench/tasks/diagnosis" = ["tasks/diagnosis/*.yaml"]
+"share/quant-bench/tasks/end_to_end" = ["tasks/end_to_end/*.yaml"]
 "share/quant-bench/tasks/prediction" = ["tasks/prediction/*.yaml"]
+"share/quant-bench/examples/factor" = ["examples/factor/*.yaml"]
+"share/quant-bench/examples/diagnosis" = ["examples/diagnosis/*.yaml"]
+"share/quant-bench/examples/prediction" = ["examples/prediction/*.yaml"]
+"share/quant-bench/examples/portfolio" = ["examples/portfolio/*.yaml"]
+"share/quant-bench/examples/end_to_end" = ["examples/end_to_end/*.yaml"]

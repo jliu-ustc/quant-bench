@@ -54,6 +54,15 @@ class Alpha158Tests(unittest.TestCase):
         self.assertEqual(set(request["rows"][0]), {"date", "symbol", *full.columns})
         json.dumps(request, allow_nan=False)
 
+    def test_snapshot_vwap_only_requires_traded_member_days(self):
+        panel = self.panel.drop(columns="amount").assign(raw_vwap=5., hfq_factor=2., in_universe=True)
+        panel.loc[panel.index[0], ["raw_vwap", "in_universe"]] = [np.nan, False]
+        values = vwap(panel)
+        self.assertTrue(np.isnan(values.iloc[0]))
+        self.assertTrue(values.iloc[1:].eq(10.).all())
+        with self.assertRaises(MissingCapability):
+            vwap(panel.assign(in_universe=True))
+
     def test_missing_amount(self):
         with self.assertRaises(MissingCapability):
             vwap(self.panel.drop(columns="amount"))
@@ -67,17 +76,14 @@ class Alpha158Tests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             run = Run(task, TestSkill(), tmp)
             self.addCleanup(run.close)
-            interface, = run.dispatch("search_interfaces", {"keyword": ""}, "search")["interfaces"]
-            metadata = run.dispatch("describe_interface", {"interface": interface}, "describe")
-            self.assertEqual(metadata["period"], list(map(str, task.train)))
-            query = dict(symbol=task.universe[0], start=metadata["period"][0],
-                         end=metadata["period"][1], columns=["close", "volume"])
-            result = run.dispatch("get_data", query, "query")
-            self.assertGreater(result["row_count"], len(result["preview"]))
-            self.assertEqual(result["adjustment"], task.research_price)
+            query = dict(symbol=task.universe[0], start=str(task.train[0]),
+                         end=str(task.train[1]), columns=["close", "volume"])
+            result = run.dispatch("get_market_bars", query, "query")
+            self.assertGreater(result["total_rows"], len(result["rows"]))
+            self.assertEqual(result["price_mode"], task.research_price)
             handle = {"result_id": result["result_id"]}
             count = run.dispatch("aggregate_result", dict(handle, column="close", operation="count"), "count")
-            self.assertEqual(count["value"], result["row_count"])
+            self.assertEqual(count["value"], result["total_rows"])
             last = run.dispatch("compute_result", dict(handle, source="def compute(rows): return rows[-1]['date']"),
                                 "compute")
             self.assertLessEqual(last["value"], query["end"])
@@ -87,9 +93,9 @@ class Alpha158Tests(unittest.TestCase):
             run.session.history("test")
             for period in (task.validation, task.test):
                 with self.subTest(period=period), self.assertRaises(CandidateError):
-                    run.dispatch("get_data", dict(query, end=str(period[0])), str(period[0]))
+                    run.dispatch("get_market_bars", dict(query, end=str(period[0])), str(period[0]))
             with self.assertRaises(CandidateError):
-                run.dispatch("get_data", dict(query, symbol="sz300001"), "outside-universe")
+                run.dispatch("get_market_bars", dict(query, symbol="sz300001"), "outside-universe")
 
     @unittest.skipUnless(os.environ.get("QUANT_BENCH_DOCKER_TESTS") == "1", "requires research image")
     def test_table_and_frozen_score(self):

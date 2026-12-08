@@ -5,7 +5,7 @@ from ..contracts import (
     DEFAULT_FACTOR_MIN_VALID_DAYS, LEGACY_COMPLETE_DAY_VERSIONS, LEGACY_FULL_COVERAGE_VERSIONS, LEGACY_LIBRARY_FACTOR_VERSIONS, LEGACY_LIBRARY_IR_VERSIONS,
 )
 from .factor import formula
-from .metrics import factor_metrics, next_close_returns, open_to_open_returns
+from .metrics import factor_metrics, member_values, next_close_returns, open_to_open_returns
 
 MIN_RANK_IC = 0.02
 HIGH_SIMILARITY = 0.80
@@ -67,11 +67,11 @@ class FactorStage:
         self.min_valid_days = task.factor_library_rules.min_valid_days
         self.panel = session.history(stage)
         start, end = getattr(task, stage)
-        prices = self.panel.close.unstack("symbol").loc[str(start):str(end)]
+        prices = member_values(self.panel, self.panel.close.unstack("symbol").loc[str(start):str(end)])
         if evaluator in LEGACY_LIBRARY_FACTOR_VERSIONS:
             self.target = next_close_returns(prices).iloc[:-1]
         else:
-            self.target = open_to_open_returns(self.panel, (start, end))
+            self.target = open_to_open_returns(self.panel, (start, end), horizon=task.horizon)
         self.available = np.isfinite(prices.reindex_like(self.target))
         self.references = {}
         library = task.reference_library
@@ -82,7 +82,8 @@ class FactorStage:
                 self.references[member["id"]] = frame[member["name"]].unstack("symbol").reindex_like(self.target)
 
     def values(self, source):
-        return formula(source, self.panel).reindex_like(self.target)
+        scores = formula(source, self.panel).reindex_like(self.target)
+        return scores.where(self.available) if "in_universe" in self.panel else scores
 
     def comparisons(self, values, members, *, measure_gain=False):
         rows = []

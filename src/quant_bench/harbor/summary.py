@@ -5,6 +5,7 @@ import json
 import sys
 from collections import Counter
 from datetime import datetime
+from statistics import mean
 from pathlib import Path
 
 
@@ -15,7 +16,56 @@ def duration(a, b):
         return (end - start).total_seconds()
 
 
+def audit_summary(rows):
+    groups = {name: [] for name in ("logic", "leakage", "clean")}
+    for row in rows:
+        metrics = row.get("metrics") or {}
+        name = metrics.get("audit_class")
+        if row.get("status") == "scored" and name in groups:
+            groups[name].append(metrics["audit_score"])
+    scores = {name: mean(values) if values else None for name, values in groups.items()}
+    clean = groups["clean"]
+    return {"counts": {k: len(v) for k, v in groups.items()}, "class_means": scores,
+            "macro_score": mean(scores.values()) if all(groups.values()) else None,
+            "false_positive_rate": mean(v == 0 for v in clean) if clean else None}
+
+
+def audit_levels(rows):
+    """Group by the frozen rule, including failures in coverage only."""
+    levels = {}
+    for level in ("easy", "medium", "hard"):
+        group = [row for row in rows if row.get("difficulty") == level]
+        if not group:
+            continue
+        scored = [r["metrics"] for r in group if r.get("status") == "scored"
+                  and (r.get("metrics") or {}).get("audit_class")]
+        defects = [m for m in scored if m["audit_class"] != "clean"]
+        levels[level] = dict(
+            audit_summary(group), started=len(group), scored=len(scored),
+            perfect=sum(m["audit_score"] == 100 for m in scored),
+            accuracy=mean(m["verdict_correct"] for m in scored) if scored else None,
+            defect_score=mean(m["audit_score"] for m in defects) if defects else None,
+            components={key: mean(m[key] for m in defects) if defects else None
+                        for key in ("verdict_correct", "reproduced", "fix_rate", "preservation_rate")},
+        )
+    return levels
+
+
+def _frozen_level(directory):
+    from ..contracts import AuditRules
+    files = list((directory / "quantbench/runs").glob("*/task.json"))
+    if len(files) == 1:
+        try:
+            spec = json.loads(files[0].read_text())
+            if isinstance(spec, dict) and spec.get("diagnosis") == "audit":
+                return AuditRules.model_validate(spec.get("diagnosis_rules")).difficulty
+        except (OSError, ValueError):
+            # An interrupted trial can have an incomplete task file.
+            pass
+
+
 def summarize(job):
+    from ..walk_forward import aggregate
     rows = []
     for directory in sorted(p.parent for p in job.glob("*/config.json")):
 
@@ -23,6 +73,8 @@ def summarize(job):
             path = directory / rel
             return json.loads(path.read_text()) if path.is_file() else {}
 
+        config = read("config.json")
+        agent = config.get("agent") or {}
         trial = read("result.json")
         bench = read("verifier/result.json")
         details = bench.get("execution") or read("quantbench/execution.json") or read("agent/quantbench.json")
@@ -48,12 +100,20 @@ def summarize(job):
         ):
             phase = trial.get(field) or {}
             phases[field] = duration(phase.get("started_at"), phase.get("finished_at"))
+        level = _frozen_level(directory)
         rows.append(
             {
+                **({"difficulty": level} if level else {}),
                 "trial": directory.name,
                 "status": status,
                 "failure_stage": failure_stage,
                 "harbor_exception": exception_type,
+                "task_id": bench.get("task_id") or Path((config.get("task") or {}).get("path") or "").name or None,
+                "snapshot_sha256": bench.get("snapshot_sha256"),
+                "wfo_penalty": bench.get("wfo_penalty"),
+                "primary_metric": bench.get("primary_metric"),
+                "harness": details.get("harness") or bench.get("harness") or (agent.get("kwargs") or {}).get("profile"),
+                "model": details.get("model") or agent.get("model_name"),
                 "metrics": bench.get("metrics"),
                 "usage": details.get("usage"),
                 "usage_source": details.get("usage_source"),
@@ -70,7 +130,13 @@ def summarize(job):
             }
         )
     counts = Counter(r["status"] for r in rows)
+    audit = audit_summary(rows)
+    levels = audit_levels(rows)
+    wfo = aggregate(rows)
     return {
+        **({"walk_forward": wfo} if wfo else {}),
+        **({"audit_levels": levels} if levels else {}),
+        **({"audit": audit} if any(audit["counts"].values()) else {}),
         "started": len(rows),
         "scored": counts["scored"],
         "success_rate": counts["scored"] / len(rows) if rows else None,
@@ -87,6 +153,13 @@ def print_job_scores(job, stream):
         f"QuantBench · {job.name} · 已评分 {summary['scored']}/{summary['started']} 场",
         file=stream,
     )
+    for item in summary.get("walk_forward", []):
+        print(f"WFO · {item['task_id']} · {item['harness']} · {item['model']} · {item['primary_metric']} "
+              f"· {item['quarters']} · 汇总分 {item['score']}", file=stream)
+    if "audit" in summary:
+        audit = summary["audit"]
+        print(f"盲诊分组均分 {audit['class_means']} · 宏平均 {audit['macro_score']} · "
+              f"正常题误报率 {audit['false_positive_rate']}", file=stream)
     for row in summary["trials"]:
         directory = job / row["trial"]
         output = directory / "verifier/result.json"

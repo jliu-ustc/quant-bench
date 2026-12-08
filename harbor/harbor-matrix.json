@@ -37,13 +37,34 @@
   },
   "tasks": [
     {
-      "path": "harbor/tasks/portfolio_cn_reversal_allocation_001"
+      "path": "harbor/tasks/factor_cn_daily_001"
     },
     {
-      "path": "harbor/tasks/factor_cn_next_day_rank_001"
+      "path": "harbor/tasks/prediction_cn_daily_001"
     },
     {
-      "path": "harbor/tasks/prediction_cn_next_day_return_001"
+      "path": "harbor/tasks/portfolio_cn_daily_001"
+    },
+    {
+      "path": "harbor/tasks/diagnosis_cn_daily_001"
+    },
+    {
+      "path": "harbor/tasks/end_to_end_cn_daily_001"
+    },
+    {
+      "path": "harbor/tasks/factor_us_daily_001"
+    },
+    {
+      "path": "harbor/tasks/prediction_us_daily_001"
+    },
+    {
+      "path": "harbor/tasks/portfolio_us_daily_001"
+    },
+    {
+      "path": "harbor/tasks/diagnosis_us_daily_001"
+    },
+    {
+      "path": "harbor/tasks/end_to_end_us_daily_001"
     }
   ],
   "environment": {

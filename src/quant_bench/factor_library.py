@@ -188,7 +188,11 @@ class FactorLibrary:
         namespace = task.factor_library_scope + "-" + task.research_price
         contract = task.model_dump(mode="json", include={"train", "validation", "admission", "test", "horizon",
                                                           "signal_time", "adjustment", "universe", "factor_library_rules"})
-        contract["universe"] = sorted(contract["universe"])
+        if task.dynamic_universe:
+            contract["market"] = task.market
+            contract["universe"] = "+".join(sorted(task.universe.split("+")))
+        else:
+            contract["universe"] = sorted(contract["universe"])
         contract.update(namespace=namespace, evaluator=task.evaluator_version, policy=POLICY)
         catalog = self._catalog()
         self._migrate(catalog)
@@ -307,7 +311,8 @@ class FactorLibrary:
             group[1].append(run)
         if not groups:
             return evidence
-        session = Session(task, skill, lambda *args, **kwargs: None)
+        session = Session(task, skill, lambda *args, **kwargs: None,
+                          snapshot_store=skill.store if task.dynamic_universe and hasattr(skill, "store") else None)
         val = FactorStage(task, session, "validation", evaluator=evaluator)
         adm = FactorStage(task, session, "admission", evaluator=evaluator)
         ordered = []

@@ -18,4 +18,4 @@ portfolio:
   max_turnover: 1.0
   buy_fee: 0.0005
   sell_fee: 0.0015
-research_sources: [arxiv, semantic_scholar, openreview, github, cninfo_announcements, akshare_reports, alternative_news_cctv, duckduckgo]
+research_sources: [arxiv, openreview, github, cninfo_announcements, akshare_reports, alternative_news_cctv]

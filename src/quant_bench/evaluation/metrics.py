@@ -4,14 +4,22 @@ import pandas as pd
 from quant_bench.contracts import CandidateError, FACTOR_IR_STD_ATOL, FACTOR_VALID_DAY_PERCENT
 
 
-def open_to_open_returns(panel, bounds=None):
-    """Decision at close T, entry at open T+1, exit at open T+2 within one partition."""
+def member_values(panel, values):
+    if "in_universe" not in panel:
+        return values
+    return values.where(panel.in_universe.unstack("symbol").reindex_like(values))
+
+
+def open_to_open_returns(panel, bounds=None, *, horizon=1):
+    """Decision at close T, entry at open T+1, exit at open T+1+horizon within one partition."""
     opens = panel.open.unstack("symbol").sort_index()
     if bounds is not None:
         opens = opens.loc[str(bounds[0]):str(bounds[1])]
     opens = opens.where(np.isfinite(opens) & (opens > 0))
-    available = np.isfinite(panel.close.unstack("symbol").reindex_like(opens))
-    return (opens.shift(-2) / opens.shift(-1) - 1).where(available).iloc[:-2]
+    # Eligibility belongs to decision day T. Do not condition it on future index changes.
+    available = np.isfinite(member_values(panel, panel.close.unstack("symbol").reindex_like(opens)))
+    end = horizon + 1
+    return (opens.shift(-end) / opens.shift(-1) - 1).where(available).iloc[:-end]
 
 
 def next_close_returns(prices):

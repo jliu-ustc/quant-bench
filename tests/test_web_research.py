@@ -1,8 +1,8 @@
+from test_benchmark import research_gateway
 import io
 import hashlib
 import json
 import subprocess
-import time
 import unittest
 from datetime import datetime
 from unittest.mock import MagicMock, Mock, patch
@@ -11,7 +11,6 @@ import requests
 
 from quant_bench.contracts import CandidateError, DataUnavailable, Task
 from quant_bench.data import web_research as web
-from quant_bench.data.research_material import Materials
 from quant_bench.data.research_sources import collect
 from test_benchmark import sample
 
@@ -48,8 +47,8 @@ class WebResearchTests(unittest.TestCase):
     def test_cctv_tool_cutoff_and_pinned_body(self, fetch):
         src = "alternative_news_cctv"
         task = Task.model_validate(dict(sample("factor").model_dump(), research_sources=[src]))
-        material = Materials(task, Mock(), time.monotonic()+30)
-        with patch("quant_bench.data.research_material.retrieve", side_effect=lambda s, q, c, t: collect(s, q, c)) as worker:
+        material = research_gateway(task)
+        with patch("quant_bench.research.gateway.adapters.retrieve", side_effect=lambda s, q, c, t: collect(s, q, c)) as worker:
             for query in ("2023-12-01", "2023-11-31", "sh600036", "20231130"):
                 with self.assertRaises(CandidateError):
                     material.search(query, src, as_of="2023-12-01")
@@ -78,46 +77,42 @@ class WebResearchTests(unittest.TestCase):
 
     def test_cninfo_metadata_survives_pdf_failure_and_t_minus_one(self):
         task = sample("factor").model_copy(update={"research_sources": ("cninfo_announcements",)})
-        materials = Materials(task, lambda *a, **kw: None, time.monotonic() + 60)
+        materials = research_gateway(task)
         doc = dict(title="公告", abstract="公告", source="cninfo_announcements", version="123",
                    url="https://static.cninfo.com.cn/finalpage/2023-11-29/123.PDF", available_at=STAMP)
-        with patch("quant_bench.data.research_material.retrieve",
+        with patch("quant_bench.research.gateway.adapters.retrieve",
                    side_effect=[([doc], "ok"), ([], "unavailable"), (["正文", "abc"], "ok")]) as retrieve:
             page = materials.search("sh600036", "cninfo_announcements", as_of="2023-12-01", start_date="2023-11-01")
             entry, = page["results"]
             self.assertEqual(entry["title"], "公告")
             handle = entry["result_id"]
-            with self.assertRaisesRegex(CandidateError, "invalid research cutoff"):
+            with self.assertRaises(CandidateError):
                 materials.read(handle, as_of="2023-11-30")
-            with self.assertRaisesRegex(DataUnavailable, "announcement PDF unavailable"):
-                materials.read(handle)
-            self.assertEqual(materials.read(handle)["text"], "正文")
-            self.assertEqual(materials.read(handle)["pdf_sha256"], "abc")
+            with self.assertRaisesRegex(DataUnavailable, "fulltext unavailable"):
+                materials.read(handle, part="fulltext")
+            self.assertEqual(materials.read(handle, part="fulltext")["text"], "正文")
+            self.assertEqual(materials.read(handle, part="fulltext")["fulltext_sha256"], "abc")
             self.assertEqual(retrieve.call_count, 3)
 
     def setUp(self):
         task = Task.model_validate(dict(sample("factor").model_dump(), research_cutoff=CUTOFF,
-                                        research_sources=["duckduckgo", "akshare_news", "akshare_reports"]))
-        self.material = Materials(task, Mock(), time.monotonic() + 30)
+                                        research_sources=["akshare_news", "akshare_reports"]))
+        self.material = research_gateway(task)
 
-    def attempts(self):
-        return [(entry.kwargs["attempt"], entry.kwargs["status"]) for entry in self.material.event.call_args_list
-                if entry.args == ("research_attempt",)]
-
-    @patch("quant_bench.data.research_material.time.sleep")
+    @patch("quant_bench.research.gateway.adapters.time.sleep")
     @patch.object(web.requests, "get")
     def test_duckduckgo_retries_three_times_after_initial_block(self, http, sleep):
         http.return_value = response(202)
-        with patch("quant_bench.data.research_material.retrieve",
+        with patch("quant_bench.research.gateway.adapters.retrieve",
                    side_effect=lambda src, q, cut, seconds: collect(src, q, cut)):
-            page = self.material.search("earnings", source="duckduckgo")
-            self.assertEqual(self.material.search("earnings", source="duckduckgo", offset=5)["results"], [])
-        self.assertEqual(page["sources"], {"duckduckgo": "blocked"})
+            _, status = self.material.adapter.fetch_search("duckduckgo", "earnings", CUTOFF, 60)
+            with self.assertRaises(CandidateError):
+                self.material.search("earnings", source="duckduckgo")
+        self.assertEqual(status, "blocked")
         self.assertEqual(http.call_count, 4)
-        self.assertEqual(self.attempts(), [(i, "blocked") for i in range(1, 5)])
         self.assertEqual([entry.args[0] for entry in sleep.call_args_list], [1, 2, 4])
 
-    @patch("quant_bench.data.research_material.time.sleep")
+    @patch("quant_bench.research.gateway.adapters.time.sleep")
     @patch("quant_bench.data.research_material.subprocess.run")
     def test_report_worker_timeout_then_success(self, worker, sleep):
         row = dict(title="Report", abstract="Archived text", source="akshare_reports", url=URL,
@@ -127,25 +122,23 @@ class WebResearchTests(unittest.TestCase):
         page = self.material.search("sh600036", source="akshare_reports")
         self.assertEqual(page["sources"]["akshare_reports"], "ok")
         self.assertEqual(self.material.read(page["results"][0]["result_id"])["text"], "Archived text")
-        self.assertEqual(self.attempts(), [(1, "timeout"), (2, "ok")])
         self.assertEqual(worker.call_args_list[0].kwargs["input"], worker.call_args_list[1].kwargs["input"])
         sleep.assert_called_once_with(1)
 
-    @patch("quant_bench.data.research_material.time.sleep")
-    @patch("quant_bench.data.research_material.retrieve")
+    @patch("quant_bench.research.gateway.adapters.time.sleep")
+    @patch("quant_bench.research.gateway.adapters.retrieve")
     def test_duckduckgo_block_and_timeout_share_retry_limit(self, get, sleep):
         statuses = ["blocked", "timeout", "blocked", "timeout"]
         get.side_effect = [([], status) for status in statuses]
-        page = self.material.search("earnings", source="duckduckgo")
-        self.assertEqual(page["sources"], {"duckduckgo": "timeout"})
-        self.assertEqual(self.attempts(), list(enumerate(statuses, start=1)))
+        _, status = self.material.adapter.fetch_search("duckduckgo", "earnings", CUTOFF, 60)
+        self.assertEqual(status, "timeout")
+        self.assertEqual(get.call_count, 4)
         self.assertEqual(sleep.call_count, 3)
 
-    @patch("quant_bench.data.research_material.time")
-    @patch("quant_bench.data.research_material.retrieve")
+    @patch("quant_bench.research.gateway.adapters.time")
+    @patch("quant_bench.research.gateway.adapters.retrieve")
     def test_retries_share_task_deadline(self, get, clock):
         now = 100
-        self.material.deadline = now + 64
         clock.monotonic.side_effect = lambda: now
         def advance(seconds):
             nonlocal now
@@ -155,14 +148,13 @@ class WebResearchTests(unittest.TestCase):
             advance(seconds)
             return [], "timeout"
         get.side_effect = expire
-        page = self.material.search("sh600036", source="akshare_reports")
-        self.assertEqual([call.args[-1] for call in get.call_args_list], [60, 3])
-        self.assertEqual(page["sources"], {"akshare_reports": "timeout"})
-        self.assertEqual(self.attempts(), [(1, "timeout"), (2, "timeout")])
-        clock.sleep.assert_called_once_with(1)
+        _, status = self.material.adapter.fetch_search("akshare_reports", "sh600036", CUTOFF, 60)
+        self.assertEqual([call.args[-1] for call in get.call_args_list], [60])
+        self.assertEqual(status, "timeout")
+        clock.sleep.assert_not_called()
 
-    @patch("quant_bench.data.research_material.time.sleep")
-    @patch("quant_bench.data.research_material.retrieve")
+    @patch("quant_bench.research.gateway.adapters.time.sleep")
+    @patch("quant_bench.research.gateway.adapters.retrieve")
     def test_only_requested_source_status_pairs_retry(self, get, sleep):
         for src, query, status in [("akshare_reports", "sh600036", "partial"),
                                    ("akshare_reports", "sh600036", "no_coverage"),
@@ -171,7 +163,7 @@ class WebResearchTests(unittest.TestCase):
             with self.subTest(source=src, status=status):
                 get.reset_mock()
                 get.return_value = [], status
-                self.assertEqual(self.material.search(query, source=src)["sources"], {src: status})
+                self.assertEqual(self.material.adapter.fetch_search(src, query, CUTOFF, 60)[1], status)
                 get.assert_called_once()
         sleep.assert_not_called()
 
@@ -200,17 +192,15 @@ class WebResearchTests(unittest.TestCase):
         item = dict(headline="Historical title", articleBody="Historical earnings.", datePublished=STAMP)
         item["@type"] = "NewsArticle"
         publisher.return_value = f'<script type="application/ld+json">{json.dumps(item)}</script>'.encode()
-        with patch("quant_bench.data.research_material.retrieve",
-                   side_effect=lambda src, q, cut, seconds: collect(src, q, cut)):
-            page = self.material.search("earnings", source="duckduckgo", as_of="2023-12-01")
-            doc, = page["results"]
-            publisher.return_value = b"changed"
-            detail = self.material.read(doc["result_id"])
-            with self.assertRaises(CandidateError):
-                self.material.read(doc["result_id"], as_of="2023-11-30")
-        self.assertEqual((detail["title"], detail["text"], detail["url"]), ("Historical title", "Historical earnings.", URL))
-        self.assertNotIn(LIVE, json.dumps([page, detail]))
-        self.assertEqual(page["cutoff"], "2023-11-30T23:59:59.999999+08:00")
+        with self.assertRaises(CandidateError):
+            self.material.search("earnings", source="duckduckgo", as_of="2023-12-01")
+        day = self.material.auditor.resolve_cutoff("2023-12-01")
+        docs, status = collect("duckduckgo", "earnings", day)
+        self.assertEqual(status, "ok")
+        doc, = docs
+        publisher.return_value = b"changed"
+        self.assertEqual((doc["title"], doc["abstract"], doc["url"]), ("Historical title", "Historical earnings.", URL))
+        self.assertNotIn(LIVE, json.dumps(doc))
         self.assertEqual(http.call_args.kwargs["params"]["df"], "1990-01-01..2023-11-30")
         publisher.assert_called_once_with(URL)
 

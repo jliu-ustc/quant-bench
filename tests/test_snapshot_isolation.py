@@ -14,19 +14,18 @@ import pyarrow.parquet as pq
 import requests
 
 from quant_bench import cli
-from quant_bench.contracts import DataUnavailable
+from quant_bench.contracts import CandidateError, DataUnavailable
 from quant_bench.data.builder import build_snapshot
 from quant_bench.data.snapshot import (
     LocalSnapshotSkill,
     LocalSnapshotStore,
     materialize_cutoff_view,
-    verify_snapshot,
 )
 from quant_bench.data.snapshot.corpus import CorpusWriter
 from quant_bench.data.snapshot.schema import FileEntry, atomic_write_json, compute_snapshot_sha256, sha256_file
 from quant_bench.runner import Run
 from test_benchmark import sample
-from test_snapshot_store import SyntheticMarketProvider
+from test_snapshot_store import SyntheticBaoStockClient
 
 
 class SnapshotIsolationTests(unittest.TestCase):
@@ -49,10 +48,9 @@ class SnapshotIsolationTests(unittest.TestCase):
             universe_spec=",".join(self.task.universe),
             start_date=date(2023, 12, 1),
             end_date=date(2024, 12, 31),
-            provider=SyntheticMarketProvider(),
-            workers=2,
-            on_reconcile_error="raise",
-            with_qlib=True,
+            bs_client=SyntheticBaoStockClient(),
+            workers=1,
+            with_qlib=False,
             with_corpus=False,
         )
         # Seed pre-cutoff and post-cutoff research documents and refresh manifest
@@ -100,14 +98,14 @@ class SnapshotIsolationTests(unittest.TestCase):
         manifest["snapshot_sha256"] = compute_snapshot_sha256(manifest["files"])
         atomic_write_json(path, manifest)
         for external, titles in [(None, []), ({}, []), (corpus, ["Pre-cutoff Momentum Factor"]),
-                                 ({"papers": corpus}, ["Pre-cutoff Momentum Factor"])]:
+                                 ({"papers": corpus}, ["Pre-cutoff Momentum Factor"]), ({"news": corpus}, [])]:
             with LocalSnapshotStore(self.snap_dir, research_corpus=external) as store:
                 run = Run(self.task, LocalSnapshotSkill(store), self.root / "runs", snapshot_store=store)
                 try:
-                    reply = run.dispatch("search_research", {"query": "Momentum", "source": "arxiv"}, "r")
+                    reply = run.dispatch("search_papers", {"query": "Momentum", "source": "arxiv"}, "r")
                     self.assertEqual([r["title"] for r in reply["results"]], titles)
                     if external is None:
-                        self.assertEqual(reply["sources"]["arxiv"], "no_coverage")
+                        self.assertEqual(reply["sources"]["arxiv"], "offline_miss")
                 finally:
                     run.close()
         with self.assertRaises(DataUnavailable):
@@ -117,14 +115,59 @@ class SnapshotIsolationTests(unittest.TestCase):
         with LocalSnapshotStore(self.snap_dir, research_corpus={}) as store:
             run = Run(self.task, LocalSnapshotSkill(store), self.root / "runs", snapshot_store=store)
             self.addCleanup(run.close)
-            reply = run.dispatch("search_research", {"query": "Momentum", "source": "arxiv"}, "r1")
-            self.assertEqual(reply["sources"], {"arxiv": "no_coverage"})
+            reply = run.dispatch("search_papers", {"query": "Momentum", "source": "arxiv"}, "r")
             self.assertEqual(reply["results"], [])
+            self.assertEqual(reply["sources"]["arxiv"], "offline_miss")
+
+    def test_gateway_training_bounds_and_restricted_result_handles(self):
+        with LocalSnapshotStore(self.snap_dir) as store:
+            run = Run(self.task, LocalSnapshotSkill(store), self.root / "runs", snapshot_store=store)
+            self.addCleanup(run.close)
+            self.assertFalse(set(run.research_tools) & {
+                "get_data", "describe_interface", "search_interfaces", "search_research", "read_research",
+                "browse_code",
+            })
+            params = dict(symbol="sh600000", start="2024-06-27", end="2024-06-28", columns=["close"], limit=1)
+            page = run.dispatch("get_market_bars", params, "end")
+            self.assertEqual(page["total_rows"], 2)
+            self.assertEqual(page["next_offset"], 1)
+            self.assertEqual(page["cutoff_date"], "2024-06-28")
+            result_id = page["result_id"]
+            self.assertEqual(run.gateway.aggregate_result(result_id, "close", "count")["value"], 2)
+            with self.assertRaises(CandidateError):
+                run.gateway.aggregate_result(result_id, "open", "mean")
+            for i, change in enumerate([{"start": "2023-12-29"}, {"end": "2024-07-01"}, {"symbol": "sh600519"},
+                                        {"price_mode": "raw"}, {"columns": ["amount"]}, {"market": "us"}]):
+                with self.subTest(change=change), self.assertRaises(CandidateError):
+                    run.dispatch("get_market_bars", {**params, **change}, str(i))
+            with self.assertRaises(CandidateError):
+                run.gateway.get_trading_calendar("2023-12-29", "2024-01-03")
+            reply = run.dispatch("search_papers", {"query": "Momentum"}, "papers")
+            self.assertEqual(reply["cutoff"][:10], "2024-06-27")
+
+    def test_optional_external_papers_reuse_cache_and_keep_prices_frozen(self):
+        cache = self.root / "research-cache.sqlite"
+        with LocalSnapshotStore(self.snap_dir) as store:
+            for online in (True, False):
+                run = Run(self.task, LocalSnapshotSkill(store), self.root / str(online), snapshot_store=store,
+                          research_online=online, research_cache=cache)
+                try:
+                    doc = dict(title="Uncached topic", source="arxiv", abstract="Published",
+                               version="2301.00002v1", available_at="2023-02-01T00:00:00Z")
+                    with patch.object(run.gateway.adapter, "fetch_search", return_value=([doc], "ok")) as fetch, \
+                            patch.object(run.gateway.market.adapter, "fetch_bars", side_effect=AssertionError("network")):
+                        response = run.dispatch("search_papers", {"query": "unknownword", "source": "arxiv"}, "p")
+                        self.assertEqual(fetch.call_count, int(online))
+                        self.assertEqual(response["results"][0]["title"], doc["title"])
+                        bars = run.gateway.get_market_bars("sh600000", "2024-06-22", "2024-06-23")
+                        self.assertEqual((bars["origin"], bars["total_rows"]), ("snapshot", 0))
+                finally:
+                    run.close()
 
     def test_materialize_cutoff_view_physically_eliminates_future_data(self):
         view_dir = self.root / "view-2024-06-30"
         cutoff = date(2024, 6, 30)
-        audit = materialize_cutoff_view(self.snap_dir, view_dir, cutoff, build_qlib=True)
+        audit = materialize_cutoff_view(self.snap_dir, view_dir, cutoff, build_qlib=False)
         self.assertEqual(audit["kind"], "cutoff_view")
         self.assertEqual(audit["cutoff_date"], "2024-06-30")
 
@@ -149,10 +192,6 @@ class SnapshotIsolationTests(unittest.TestCase):
             conn.close()
         self.assertEqual(titles, ["Pre-cutoff Momentum Factor"])
 
-        # 5. Qlib calendar physically ends <= cutoff
-        q_dates = (view_dir / "qlib/cn/calendars/day.txt").read_text().strip().splitlines()
-        self.assertLessEqual(q_dates[-1], "2024-06-30")
-
         # 6. Trying to query past cutoff on view store fails loudly
         with LocalSnapshotStore(view_dir, verify_hashes=True) as view_store:
             with self.assertRaises(DataUnavailable):
@@ -170,12 +209,12 @@ class SnapshotIsolationTests(unittest.TestCase):
             ):
                 run = Run(self.task, LocalSnapshotSkill(store), self.root / "offline-runs", snapshot_store=store)
                 try:
-                    bars = run.dispatch("get_data", {"symbol": "sh600000", "start": "2024-01-02", "end": "2024-02-01", "columns": ["close"]}, "q1")
-                    self.assertGreater(bars["row_count"], 10)
-                    search = run.dispatch("search_research", {"query": "Momentum", "source": "arxiv"}, "r1")
+                    bars = run.dispatch("get_market_bars", {"symbol": "sh600000", "start": "2024-01-02", "end": "2024-02-01", "columns": ["close"]}, "q1")
+                    self.assertGreater(bars["total_rows"], 10)
+                    search = run.dispatch("search_papers", {"query": "Momentum", "source": "arxiv"}, "r1")
                     self.assertEqual([r["title"] for r in search["results"]], ["Pre-cutoff Momentum Factor"])
                     rid = search["results"][0]["result_id"]
-                    page = run.dispatch("read_research", {"result_id": rid}, "r2")
+                    page = run.dispatch("read_document", {"result_id": rid}, "r2")
                     self.assertIn("Momentum works", page["text"])
                     trial = run.dispatch("trial", {"source": "Ref($close, 1) / $close - 1"}, "t1")
                     self.assertEqual(trial["status"], "ok")

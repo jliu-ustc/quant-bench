@@ -2,24 +2,23 @@
 from __future__ import annotations
 
 import json
-import math
 import threading
 from collections import defaultdict
 from contextlib import ExitStack, closing
 from datetime import date, datetime, time as dt_time
-from decimal import Decimal
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
 import pyarrow.parquet as pq
 
 from quant_bench.contracts import DataConflict, DataUnavailable, MissingCapability
-from quant_bench.data import corporate_actions, suspensions
 from quant_bench.data.policy import BARS, CALENDAR, FIELDS, SHANGHAI, TENCENT_BARS
 from quant_bench.data.snapshot.corpus import RESEARCH_SOURCES, LocalResearchStore
 from quant_bench.data.snapshot.schema import (
     REQUIRED_MARKET_FILES,
+    VWAP_FILE,
     SnapshotManifest,
     compute_snapshot_sha256,
     sha256_file,
@@ -40,20 +39,24 @@ def metadata_through(frame: pd.DataFrame, cutoff: date) -> pd.DataFrame:
     """Date legacy seed rows from listing and publish delisting as its own event."""
     if frame.empty:
         return frame.copy()
+    if frame["market"].nunique() > 1:
+        return pd.concat([metadata_through(group, cutoff) for _, group in frame.groupby("market")],
+                         ignore_index=True)
+    timezone = ZoneInfo("America/New_York") if frame.market.iloc[0] == "us" else SHANGHAI
     rows = frame.copy()
     if "name" in rows:
         rows["name"] = None  # This schema has no dated security-name source, including on legacy reads.
     effective = pd.to_datetime(rows.effective_date)
     listed = pd.to_datetime(rows.list_date)
     effective = effective.where(listed.isna() | (effective >= listed), listed)
-    known = pd.to_datetime(rows.available_at, utc=True).dt.tz_convert(SHANGHAI)
+    known = pd.to_datetime(rows.available_at, utc=True).dt.tz_convert(timezone)
     rows = rows.loc[(effective <= pd.Timestamp(cutoff)) & (known.dt.date <= cutoff)].copy()
     if rows.empty:
         return rows
     rows["effective_date"] = effective.loc[rows.index].dt.date
     moved = rows.effective_date > known.loc[rows.index].dt.date
     rows.loc[moved, "available_at"] = rows.loc[moved, "effective_date"].map(
-        lambda d: datetime.combine(d, dt_time(9), SHANGHAI).isoformat())
+        lambda d: datetime.combine(d, dt_time(9), timezone).isoformat())
     rows = rows.sort_values(["market", "symbol", "effective_date", "available_at"])
     delisted = pd.to_datetime(rows.delist_date)
     dated = rows.loc[delisted.notna() & (delisted <= pd.Timestamp(cutoff))
@@ -62,7 +65,7 @@ def metadata_through(frame: pd.DataFrame, cutoff: date) -> pd.DataFrame:
     events = dated.drop_duplicates(["market", "symbol"], keep="last").copy()
     moved = events.effective_date != events.delist_date
     events.loc[moved, "available_at"] = events.loc[moved, "delist_date"].map(
-        lambda d: datetime.combine(d, dt_time(9), SHANGHAI).isoformat())
+        lambda d: datetime.combine(d, dt_time(9), timezone).isoformat())
     events["effective_date"] = events.delist_date
     # A snapshot can begin after a historical security has already delisted.
     # Keep the first known record at its actual observation date in that case.
@@ -121,10 +124,7 @@ class LocalSnapshotStore:
             if not Path(path).is_file():
                 raise DataUnavailable(f"research corpus not found: {path}")
 
-        required = REQUIRED_MARKET_FILES
-        if self.manifest.schema_version == 1:
-            required += ("market/corporate_actions.parquet",)
-        for rel in required:
+        for rel in REQUIRED_MARKET_FILES:
             if rel not in self.manifest.files or not (self.root / rel).is_file():
                 raise DataUnavailable(f"snapshot missing required file: {rel}")
 
@@ -138,12 +138,10 @@ class LocalSnapshotStore:
 
         self._lock = threading.Lock()
         self._calendars: dict[str, pd.DatetimeIndex] = {}
-        self._corp_actions_by_symbol: dict[tuple[str, str], dict[pd.Timestamp, tuple[corporate_actions.Distribution, ...]]] | None = None
-        self._corp_actions_raw_df: pd.DataFrame | None = None
         self._suspensions_index: dict[tuple[str, str], list[tuple[date, date, str]]] | None = None
         self._daily_halts: set[tuple[str, str, date]] = set()
-        self._research_store = None
         self._research_handles = ExitStack()
+        self._research_store = None
 
     def _verify_file_hashes(self) -> None:
         for rel, entry in self.manifest.files.items():
@@ -180,8 +178,12 @@ class LocalSnapshotStore:
     def research_store(self) -> LocalResearchStore | dict[str, LocalResearchStore] | None:
         with self._lock:
             if self._research_store is None and self._corpus_paths is not None:
-                cutoff = (datetime.combine(self.max_cutoff_date, dt_time.max, SHANGHAI)
-                          if self.max_cutoff_date is not None else None)
+                cutoff = (
+                    datetime.combine(self.max_cutoff_date, dt_time.max,
+                                     ZoneInfo("America/New_York") if self.manifest.coverage.markets == ["us"] else SHANGHAI)
+                    if self.max_cutoff_date is not None
+                    else None
+                )
                 stores = {}
                 with ExitStack() as handles:
                     for kind, path in self._corpus_paths.items():
@@ -219,49 +221,6 @@ class LocalSnapshotStore:
                     raise DataConflict(f"duplicate trading calendar dates for market={market}")
                 self._calendars[market] = days
             return self._calendars[market]
-
-    def _ensure_corporate_actions(self) -> None:
-        with self._lock:
-            if self._corp_actions_by_symbol is not None:
-                return
-            filters = None
-            if self.max_cutoff_date is not None:
-                filters = [("ex_date", "<=", self.max_cutoff_date)]
-            path = self.root / "market" / "corporate_actions.parquet"
-            if not path.is_file():
-                raise DataUnavailable("this snapshot does not include corporate actions")
-            table = pq.read_table(path, filters=filters)
-            df = table.to_pandas()
-            self._corp_actions_raw_df = df
-            mapping: dict[tuple[str, str], dict[pd.Timestamp, list[corporate_actions.Distribution]]] = defaultdict(
-                lambda: defaultdict(list)
-            )
-            if not df.empty:
-                for row in df.itertuples(index=False):
-                    mkt = str(row.market)
-                    sym = str(row.symbol)
-                    ex = pd.Timestamp(row.ex_date).normalize()
-                    rec = pd.Timestamp(row.record_date).normalize()
-                    shares_dec = Decimal(str(row.shares_per_share))
-                    raw_holder = getattr(row, "holder_shares_per_share", None)
-                    holder_shares = None
-                    if raw_holder is not None and pd.notna(raw_holder) and str(raw_holder) != "":
-                        parsed_holder = Decimal(str(raw_holder))
-                        if parsed_holder != shares_dec:
-                            holder_shares = parsed_holder
-                    dist = corporate_actions.Distribution(
-                        record=rec,
-                        cash=Decimal(str(row.cash_per_share)),
-                        shares=shares_dec,
-                        holder_shares=holder_shares,
-                        pay_date=corporate_actions.optional_day(getattr(row, "pay_date", None)),
-                        listing_date=corporate_actions.optional_day(getattr(row, "listing_date", None)),
-                    )
-                    mapping[(mkt, sym)][ex].append(dist)
-            self._corp_actions_by_symbol = {
-                key: {ex: tuple(evts) for ex, evts in by_ex.items()}
-                for key, by_ex in mapping.items()
-            }
 
     def _ensure_suspensions(self) -> None:
         with self._lock:
@@ -302,6 +261,23 @@ class LocalSnapshotStore:
             if start_d <= target <= end_d:
                 return True
         return False
+
+    def _raw_vwap(self, daily: pd.DataFrame, filters: list) -> pd.Series:
+        """Keep the original quotient wherever available. Never infer turnover from another feed."""
+        traded = daily.volume.gt(0) & ~daily.suspended
+        raw = daily.amount / daily.volume.where(traded)
+        if VWAP_FILE not in self.manifest.files:
+            return raw
+        gaps = traded & daily.amount.isna()
+        if gaps.any():
+            supplement = pq.read_table(self.root / VWAP_FILE, filters=filters).to_pandas()
+            if not supplement.empty:
+                # Both reads use the same single-market predicate.
+                keys = ["symbol", "date"]
+                lookup = supplement.set_index(keys, verify_integrity=True).raw_vwap
+                idx = pd.MultiIndex.from_frame(daily.loc[gaps, keys])
+                raw.loc[gaps] = lookup.reindex(idx).to_numpy()
+        return raw
 
     def load_market_panels(
         self,
@@ -349,6 +325,8 @@ class LocalSnapshotStore:
             filters=filters,
         )
         df = table.to_pandas()
+        if VWAP_FILE in self.manifest.files:
+            df["raw_vwap"] = self._raw_vwap(df, filters)
         if df.empty and not portfolio:
             raise DataUnavailable(f"no snapshot bars for symbols={sym_list[:3]} in {start_d}..{end_d}")
 
@@ -368,6 +346,8 @@ class LocalSnapshotStore:
             prices = stock[[f"{prefix}_{f}" for f in ("open", "high", "low", "close")]].copy()
             prices.columns = ["open", "high", "low", "close"]
             prices["volume"] = stock.volume
+            if "raw_vwap" in stock:
+                prices["raw_vwap"] = stock.raw_vwap
             if stock.amount.notna().any():
                 prices["amount"] = stock.amount
             halted = stock.suspended.eq(True)
@@ -402,7 +382,7 @@ class LocalSnapshotStore:
         research_price: str = "hfq",
         market: str = "cn",
     ) -> pd.DataFrame:
-        """Fast single-symbol point-in-time query for MCP get_data."""
+        """Read a single symbol within the snapshot cutoff."""
         start_d, end_d = _to_date(start), _to_date(end)
         self._check_date_bound(end_d)
         prefix = "hfq_" if research_price == "hfq" else "raw_"
@@ -416,33 +396,34 @@ class LocalSnapshotStore:
             "turnover_rate": "turnover_rate",
             "outstanding_share": "outstanding_share",
         }
-        if self.manifest.schema_version == 2 and {"turnover_rate", "outstanding_share"}.intersection(columns):
+        if {"turnover_rate", "outstanding_share"}.intersection(columns):
             raise DataUnavailable("price-volume snapshots do not include share counts or turnover rates")
         needed = [col_map[c] for c in columns if c != "vwap"]
         if "vwap" in columns:
-            needed.extend(["amount", "volume"])
+            needed.extend(["symbol", "amount", "volume"])
             if research_price == "hfq":
                 needed.append("hfq_factor")
         pq_cols = ["date", "suspended", *dict.fromkeys(needed)]
+        filters = [
+            ("market", "==", market),
+            ("symbol", "==", symbol),
+            ("date", ">=", start_d),
+            ("date", "<=", end_d),
+        ]
         table = pq.read_table(
-            self.root / "market" / "market_daily.parquet",
-            columns=pq_cols,
-            filters=[
-                ("market", "==", market),
-                ("symbol", "==", symbol),
-                ("date", ">=", start_d),
-                ("date", "<=", end_d),
-            ],
+            self.root / "market" / "market_daily.parquet", columns=pq_cols, filters=filters
         )
         df = table.to_pandas()
         if df.empty:
             return pd.DataFrame(columns=list(columns), index=pd.DatetimeIndex([], name="date"), dtype=float)
+        if "vwap" in columns:
+            df["raw_vwap"] = self._raw_vwap(df, filters)
         df["date"] = pd.to_datetime(df["date"]).dt.normalize()
         df = df.set_index("date").sort_index()
         out = pd.DataFrame(index=df.index)
         for col in columns:
             if col == "vwap":
-                out[col] = df.amount / df.volume.where(df.volume.gt(0))
+                out[col] = df.raw_vwap
                 if research_price == "hfq":
                     out[col] *= df.hfq_factor
             else:
@@ -452,6 +433,33 @@ class LocalSnapshotStore:
         return out
 
     # --- Point-in-time Phase-1 extension APIs ---
+
+    def membership_panel(self, universe: str, dates: pd.DatetimeIndex, *, market: str) -> pd.DataFrame:
+        """Union of inclusive membership intervals, restricted to the requested sessions."""
+        self._check_date_bound(dates[-1].date())
+        indices = universe.split("+")
+        path = self.root / "market" / "universe_membership.parquet"
+        if not path.is_file():
+            raise DataUnavailable("dynamic universe requires universe_membership.parquet")
+        table = pq.read_table(path, columns=["universe", "symbol", "start_date", "end_date"],
+                              filters=[("market", "==", market), ("universe", "in", indices),
+                                       ("start_date", "<=", dates[-1].date()),
+                                       ("end_date", ">=", dates[0].date())])
+        intervals = table.to_pandas()
+        symbols = sorted(set(intervals.symbol))
+        positions = {symbol: i for i, symbol in enumerate(symbols)}
+        mask = np.zeros((len(dates), len(symbols)), dtype=bool)
+        for index in indices:
+            covered = np.zeros(len(dates), dtype=bool)
+            for row in intervals[intervals.universe == index].itertuples():
+                first = dates.searchsorted(pd.Timestamp(row.start_date))
+                stop = dates.searchsorted(pd.Timestamp(row.end_date), side="right")
+                mask[first:stop, positions[row.symbol]] = True
+                covered[first:stop] = True
+            if not covered.all():
+                raise DataUnavailable(f"missing {market}/{index} membership on {dates[~covered][0].date()}")
+        frame = pd.DataFrame(mask, index=dates, columns=symbols)
+        return frame.loc[:, mask.any(axis=0)].rename_axis(index="date", columns="symbol")
 
     def universe_members(self, universe: str, as_of_date: date | str) -> pd.DataFrame:
         """Return point-in-time universe constituents (and weights if available) on as_of_date."""
@@ -474,17 +482,7 @@ class LocalSnapshotStore:
         members["symbol"] = members["symbol"].astype(str)
         members = members[["symbol"]].drop_duplicates().sort_values("symbol").reset_index(drop=True)
 
-        weights_path = self.root / "market" / "universe_weights.parquet"
-        if weights_path.is_file():
-            wt = pq.read_table(
-                weights_path,
-                filters=[("universe", "==", universe), ("date", "==", target)],
-            ).to_pandas()
-            if not wt.empty:
-                wt["symbol"] = wt["symbol"].astype(str)
-                members = members.merge(wt[["symbol", "weight"]], on="symbol", how="left")
-        if "weight" not in members:
-            members["weight"] = np.nan
+        members["weight"] = np.nan
         return members
 
     def stock_meta_as_of(self, symbols: list[str] | tuple[str, ...], as_of_date: date | str, *, market: str = "cn") -> pd.DataFrame:
@@ -506,66 +504,6 @@ class LocalSnapshotStore:
         df["symbol"] = df["symbol"].astype(str)
         df = df.drop_duplicates("symbol", keep="last")
         return df.set_index("symbol")
-
-    def fundamentals_as_of(
-        self,
-        symbols: list[str] | tuple[str, ...],
-        dates: pd.DatetimeIndex,
-        *,
-        fields: list[str] | None = None,
-        market: str = "cn",
-    ) -> pd.DataFrame:
-        """Quarterly facts may carry forward. Quote-derived fields require an exact trading date."""
-        if len(dates) == 0:
-            return pd.DataFrame()
-        end_d = dates.max().date()
-        self._check_date_bound(end_d)
-        path = self.root / "market" / "fundamentals_pit.parquet"
-        if not path.is_file():
-            raise DataUnavailable("snapshot does not contain fundamentals_pit.parquet")
-        names = pq.read_schema(path).names
-        trailing = "roe_ttm_proxy" if "roe_ttm_proxy" in names else "roe_ttm"
-        wanted = fields or ["total_mv", "circ_mv", "pe_ttm", "pb", "ps_ttm", "roe", trailing]
-        missing = (set(wanted) & {"roe_ttm", "roe_ttm_proxy"}).difference(names)
-        physical = [f for f in wanted if f not in missing]
-        table = pq.read_table(
-            path,
-            columns=["symbol", "effective_date", *physical],
-            filters=[
-                ("market", "==", market),
-                ("symbol", "in", list(symbols)),
-                ("effective_date", "<=", end_d),
-            ],
-        )
-        df = table.to_pandas()
-        for column in missing:
-            df[column] = np.nan
-        if df.empty:
-            idx = pd.MultiIndex.from_product([list(symbols), dates], names=["symbol", "date"])
-            return pd.DataFrame(index=idx, columns=wanted, dtype=float)
-        df["symbol"] = df["symbol"].astype(str)
-        df["effective_date"] = pd.to_datetime(df["effective_date"]).dt.normalize().astype("datetime64[ns]")
-        df = df.sort_values(["effective_date", "symbol"]).drop_duplicates(["symbol", "effective_date"], keep="last")
-
-        grid = pd.DataFrame(
-            [(sym, pd.Timestamp(d)) for sym in symbols for d in dates],
-            columns=["symbol", "date"],
-        )
-        grid["date"] = grid["date"].astype("datetime64[ns]")
-        grid = grid.sort_values(["date", "symbol"])
-        merged = pd.merge_asof(
-            grid,
-            df,
-            left_on="date",
-            right_on="effective_date",
-            by="symbol",
-            direction="backward",
-            allow_exact_matches=True,
-        )
-        exact_fields = [f for f in wanted if f in {"total_mv", "circ_mv", "pe_ttm", "pb", "ps_ttm", "total_shares", "roe_ttm_proxy"}]
-        merged.loc[merged["date"].ne(merged["effective_date"]), exact_fields] = np.nan
-        return merged.set_index(["symbol", "date"])[wanted].sort_index()
-
 
 class LocalSnapshotSkill:
     """Protocol-compatible adapter exposing LocalSnapshotStore via the legacy skill.fetch(name, params) interface."""
@@ -657,51 +595,6 @@ class LocalSnapshotSkill:
                     if bool(r.suspended):
                         item["suspended"] = True
                 rows.append(item)
-            return rows
-
-        if name == "stock_dividend_cninfo":
-            code = str(params["symbol"]).zfill(6)
-            self.store._ensure_corporate_actions()
-            df = self.store._corp_actions_raw_df
-            if df is None or df.empty:
-                return []
-            sub = df.loc[df["symbol"].astype(str).str.endswith(code)]
-            rows = []
-            for r in sub.itertuples(index=False):
-                rows.append({
-                    "实施方案公告日期": str(r.ann_date) if pd.notna(r.ann_date) else str(r.record_date),
-                    "股权登记日": str(r.record_date),
-                    "除权日": str(r.ex_date),
-                    "派息日": str(r.pay_date) if pd.notna(getattr(r, "pay_date", None)) else None,
-                    "股份到账日": str(r.share_credit_date) if pd.notna(getattr(r, "share_credit_date", None)) else None,
-                    "红股上市日": str(r.listing_date) if pd.notna(getattr(r, "listing_date", None)) else None,
-                    "报告时间": r.report_period or "",
-                    "分红类型": r.dividend_type or "",
-                    "派息比例": str(r.cash_per_10) if pd.notna(r.cash_per_10) else str(Decimal(str(r.cash_per_share)) * 10),
-                    "送股比例": str(r.bonus_per_10) if pd.notna(r.bonus_per_10) else str(Decimal(str(r.shares_per_share)) * 10),
-                    "转增比例": str(r.transfer_per_10) if pd.notna(r.transfer_per_10) else "0",
-                })
-            return rows
-
-        if name == suspensions.REPORT:
-            day = datetime.strptime(params["date"], "%Y%m%d").date()
-            self.store._check_date_bound(day)
-            self.store._ensure_suspensions()
-            assert self.store._suspensions_index is not None
-            rows = []
-            for (mkt, sym), intervals in self.store._suspensions_index.items():
-                if mkt != self.market:
-                    continue
-                exchange_label = "上交所主板" if sym.startswith("sh") else "深交所主板"
-                for start_d, end_d, term in intervals:
-                    if start_d <= day <= end_d:
-                        rows.append({
-                            "代码": sym[2:],
-                            "所属市场": exchange_label,
-                            "停牌时间": str(start_d),
-                            "停牌截止时间": str(end_d),
-                            "停牌期限": term,
-                        })
             return rows
 
         raise DataUnavailable(f"unsupported local snapshot interface: {name}")

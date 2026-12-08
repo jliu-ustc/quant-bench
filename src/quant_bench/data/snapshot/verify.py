@@ -22,6 +22,8 @@ from quant_bench.data.snapshot.schema import (
     SnapshotCoverage,
     SnapshotManifest,
     TABLE_SCHEMAS,
+    VWAP_FILE,
+    VWAP_SCHEMA,
     atomic_write_json,
     atomic_write_parquet,
     compute_snapshot_sha256,
@@ -122,13 +124,20 @@ def verify_snapshot(
             "symbols": int(daily["symbol"].nunique()) if not daily.empty else 0,
         }
 
-        # 3. Corporate actions & suspensions cutoff checks
-        if (root / "market" / "corporate_actions.parquet").is_file():
-            ca_df = pq.read_table(root / "market" / "corporate_actions.parquet").to_pandas()
-            if not ca_df.empty and cutoff is not None:
-                if pd.to_datetime(ca_df["ex_date"]).max().date() > cutoff:
-                    raise DataConflict("corporate_actions leaks ex_date beyond cutoff")
-            audit["checks"]["corporate_actions"] = {"ok": True, "rows": len(ca_df)}
+        if VWAP_FILE in manifest.files:
+            table = pq.read_table(root / VWAP_FILE)
+            if not table.schema.equals(VWAP_SCHEMA):
+                raise DataConflict("unexpected VWAP supplement schema")
+            patch = table.to_pandas()
+            keys = ["market", "symbol", "date"]
+            if patch.duplicated(keys).any() or patch.isna().any().any():
+                raise DataConflict("duplicate or incomplete VWAP supplement row")
+            eligible = active.loc[active.amount.isna() & active.volume.gt(0), keys + ["raw_low", "raw_high"]]
+            joined = patch.merge(eligible, how="left", on=keys, validate="one_to_one")
+            if not (np.isfinite(joined.raw_vwap) & joined.raw_vwap.gt(0)
+                    & joined.raw_vwap.between(joined.raw_low, joined.raw_high)).all():
+                raise DataConflict("VWAP supplement must match a traded gap and its raw price range")
+            audit["checks"]["vwap_supplement"] = {"ok": True, "rows": len(patch)}
 
         susp_df = pq.read_table(root / "market" / "suspensions.parquet").to_pandas()
         if not susp_df.empty and cutoff is not None:
@@ -137,20 +146,6 @@ def verify_snapshot(
             if pd.to_datetime(susp_df["end_date"]).max().date() > cutoff:
                 raise DataConflict("suspensions leaks end_date beyond cutoff")
         audit["checks"]["suspensions"] = {"ok": True, "rows": len(susp_df)}
-
-        # 4. Fundamentals PIT anti-lookahead check
-        fund_path = root / "market" / "fundamentals_pit.parquet"
-        if fund_path.is_file():
-            fund_df = pq.read_table(fund_path).to_pandas()
-            if not fund_df.empty:
-                for ts in fund_df["available_at"]:
-                    iso_to_utc_us(str(ts))
-                both = fund_df.dropna(subset=["report_date", "effective_date"])
-                if not both.empty and (pd.to_datetime(both["effective_date"]) < pd.to_datetime(both["report_date"])).any():
-                    raise DataConflict("fundamentals_pit has effective_date earlier than report_date")
-                if cutoff is not None and pd.to_datetime(fund_df["effective_date"]).max().date() > cutoff:
-                    raise DataConflict("fundamentals_pit leaks effective_date beyond cutoff")
-            audit["checks"]["fundamentals_pit"] = {"ok": True, "rows": len(fund_df)}
 
         # 5. Universe membership cutoff check
         mem_path = root / "market" / "universe_membership.parquet"
@@ -187,17 +182,6 @@ def verify_snapshot(
                 audit["checks"]["research_corpus"] = {"ok": True, "documents": doc_count}
             finally:
                 conn.close()
-
-        # 7. Optional Qlib binary parity check (replicates AlphaBench verify_provider)
-        if check_qlib and manifest.coverage.has_qlib_binary:
-            from quant_bench.data.builder.qlib_export import verify_qlib_binary
-
-            qlib_checks = {}
-            for mkt in manifest.coverage.markets:
-                qdir = root / "qlib" / mkt
-                if qdir.is_dir():
-                    qlib_checks[mkt] = verify_qlib_binary(root, qdir, market=mkt)
-            audit["checks"]["qlib_binary"] = qlib_checks
 
         return audit
     finally:
@@ -301,19 +285,22 @@ def materialize_cutoff_view(
 
         hfq_sources = {}
         # Truncate each Parquet table physically (including clamping interval end_dates to cutoff!)
-        for rel, schema in TABLE_SCHEMAS.items():
+        schemas = dict(TABLE_SCHEMAS)
+        if VWAP_FILE in parent.files:
+            schemas[VWAP_FILE] = VWAP_SCHEMA
+        for rel, schema in schemas.items():
             src_file = src_root / rel
             if not src_file.is_file():
                 continue
             df = pq.read_table(src_file).to_pandas()
             if rel == "market/calendar.parquet":
                 df = df.loc[pd.to_datetime(df["trade_date"]).dt.date <= cutoff]
+            elif rel == VWAP_FILE:
+                df = df.loc[pd.to_datetime(df["date"]).dt.date <= cutoff]
             elif rel == "market/market_daily.parquet":
                 df = df.loc[pd.to_datetime(df["date"]).dt.date <= cutoff]
                 visible = set(df.loc[df["raw_close"].notna(), "symbol"])
                 hfq_sources = {s: v for s, v in parent.provenance.get("hfq_source_overrides", {}).items() if s in visible}
-            elif rel == "market/corporate_actions.parquet":
-                df = df.loc[pd.to_datetime(df["ex_date"]).dt.date <= cutoff].copy()
             elif rel == "market/suspensions.parquet":
                 df = df.loc[pd.to_datetime(df["start_date"]).dt.date <= cutoff].copy()
                 if not df.empty:
@@ -322,15 +309,8 @@ def materialize_cutoff_view(
                 df = df.loc[pd.to_datetime(df["start_date"]).dt.date <= cutoff].copy()
                 if not df.empty:
                     df["end_date"] = pd.to_datetime(df["end_date"]).dt.date.map(lambda d: min(d, cutoff))
-            elif rel == "market/universe_weights.parquet":
-                df = df.loc[pd.to_datetime(df["date"]).dt.date <= cutoff]
-            elif rel in ("market/stock_meta_pit.parquet", "market/fundamentals_pit.parquet"):
-                df = df.loc[pd.to_datetime(df["effective_date"]).dt.date <= cutoff].copy()
-                if rel == "market/stock_meta_pit.parquet":
-                    df = metadata_through(df, cutoff)
-            if parent.schema_version == 1:
-                # Preserve historical snapshots and their legacy fields in cutoff views.
-                schema = pq.read_schema(src_file).remove_metadata()
+            elif rel == "market/stock_meta_pit.parquet":
+                df = metadata_through(df.loc[pd.to_datetime(df["effective_date"]).dt.date <= cutoff].copy(), cutoff)
             for field in schema:
                 if field.nullable and field.name not in df:
                     df[field.name] = None
@@ -347,16 +327,9 @@ def materialize_cutoff_view(
             )
             files["research/research_corpus.sqlite"] = entry
 
-        # Optional Qlib binary view compilation
         has_qlib = False
         if build_qlib:
-            from quant_bench.data.builder.qlib_export import export_qlib_binary
-
-            for mkt in parent.coverage.markets:
-                q_entries = export_qlib_binary(stage, stage / "qlib" / mkt, market=mkt, cutoff_date=cutoff)
-                for q_rel, q_entry in q_entries.items():
-                    files[q_rel] = q_entry
-                has_qlib = True
+            raise DataUnavailable("Qlib binary export has been removed in v2 price-volume snapshots")
 
         cal_df = pq.read_table(stage / "market" / "calendar.parquet").to_pandas()
         daily_df = pq.read_table(stage / "market" / "market_daily.parquet", columns=["symbol"]).to_pandas()

@@ -1,0 +1,74 @@
+{
+  "n_concurrent_trials": 4,
+  "agents": [
+    {
+      "import_path": "quant_bench.harbor.agents:Pi",
+      "model_name": "DeepSeek-V4.1-Flash",
+      "skip_model_parsing": true
+    }
+  ],
+  "verifier": {
+    "import_path": "quant_bench.harbor.verifier:QuantBenchVerifier"
+  },
+  "tasks": [
+    {
+      "path": "harbor/tasks/diagnosis_us_291"
+    },
+    {
+      "path": "harbor/tasks/diagnosis_us_568"
+    },
+    {
+      "path": "harbor/tasks/diagnosis_us_974"
+    },
+    {
+      "path": "harbor/tasks/diagnosis_cn_357"
+    },
+    {
+      "path": "harbor/tasks/diagnosis_cn_195"
+    },
+    {
+      "path": "harbor/tasks/diagnosis_us_753"
+    },
+    {
+      "path": "harbor/tasks/diagnosis_cn_781"
+    },
+    {
+      "path": "harbor/tasks/diagnosis_us_605"
+    },
+    {
+      "path": "harbor/tasks/diagnosis_cn_504"
+    },
+    {
+      "path": "harbor/tasks/diagnosis_cn_632"
+    },
+    {
+      "path": "harbor/tasks/diagnosis_cn_748"
+    },
+    {
+      "path": "harbor/tasks/diagnosis_cn_914"
+    },
+    {
+      "path": "harbor/tasks/diagnosis_us_832"
+    },
+    {
+      "path": "harbor/tasks/diagnosis_cn_426"
+    },
+    {
+      "path": "harbor/tasks/diagnosis_us_219"
+    },
+    {
+      "path": "harbor/tasks/diagnosis_us_167"
+    },
+    {
+      "path": "harbor/tasks/diagnosis_us_406"
+    },
+    {
+      "path": "harbor/tasks/diagnosis_cn_823"
+    }
+  ],
+  "environment": {
+    "type": "docker",
+    "force_build": false
+  },
+  "jobs_dir": "runs"
+}

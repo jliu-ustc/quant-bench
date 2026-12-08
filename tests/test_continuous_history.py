@@ -51,7 +51,9 @@ class ContinuousHistoryTests(unittest.TestCase):
     def test_factor_lags_labels_and_research_cutoff(self):
         for adjustment in (sample("factor").adjustment, "none"):
             task = gap_task("factor", adjustment=adjustment)
-            session = Session(task, Bars(), lambda *args, **kwargs: None)
+            run = Run(task, Bars(), self.enterContext(tempfile.TemporaryDirectory()))
+            self.addCleanup(run.close)
+            session = run.session
             close = reference_closes(task)
             for stage in ("validation", "test"):
                 with self.subTest(stage=stage, adjustment=adjustment):
@@ -73,9 +75,9 @@ class ContinuousHistoryTests(unittest.TestCase):
             # Check the research tool after the hidden data has already been loaded.
             for day in ("2024-03-01", "2024-03-04", "2024-03-07", "2024-03-08"):
                 with self.assertRaises(CandidateError):
-                    session.query(task.universe[0], day, day, ["close"])
-            allowed = session.query(task.universe[0], "2023-12-29", "2023-12-29", ["close"])
-            self.assertEqual(allowed["preview"][0]["date"], "2023-12-29")
+                    run.gateway.get_market_bars(task.universe[0], day, day, columns=["close"])
+            allowed = run.gateway.get_market_bars(task.universe[0], "2023-12-29", "2023-12-29", columns=["close"])
+            self.assertEqual(allowed["rows"][0]["date"], "2023-12-29")
 
     def test_calendar_and_missing_quote_preserved(self):
         task = gap_task("factor", adjustment="none")

@@ -1,0 +1,46 @@
+During research, you can access market data from 2024-10-01 through 2025-03-31, inclusive. The evaluator uses a continuous trading calendar for historical features, including any gap between periods. Validation returns aggregate feedback. The evaluator runs the hidden test after you finalize your submission.
+
+Research uses backward-adjusted prices (hfq). Open, high, low, and close prices already incorporate the vendor's adjustment factors, so returns across ex-dividend and other corporate action dates use a common price basis. Volume is the original number of shares traded.
+
+Audit a rolling market forecast and inverse-risk portfolio. At each close T, train on the last three samples with fully observed labels. For sample d, y[d] = opens[d+2]/opens[d+1] - 1. Use trading sessions. Fit one-factor ridge regression with no intercept and penalty 1, beta = sum(x[d]*y[d]) / (1 + sum(x[d]**2)). Forecast beta*x[T]. If strictly positive, normalize inverse volatilities over current members, then cap at max_weight without redistribution. Otherwise the ideal target is all cash. Move from actual weights as far as allowed toward these targets under the gross turnover limit. The supplied time series and risk snapshots are synthetic.
+
+Call get_market_bars(symbol, start, end, columns=...) for open, high, low, close and volume in the task price mode. Use YYYY-MM-DD dates within training. Each row includes its date. Follow next_offset for additional pages.
+Use get_trading_calendar(start, end) for trading days. When available, get_symbol_meta and get_universe_members return historical metadata and index membership restricted to the task universe.
+Pass result_id to summarize_market_bars, aggregate_result or compute_result to work with the full result across pages. Custom computations receive only the requested fields and date.
+
+Use run_python up to 30 times. Read /data/train/bars.csv with symbol, date, open, high, low, close, volume and y. Missing data are possible. y is open(T+2) / open(T+1) - 1, the absolute return in decimal units for a decision at close T. Each evaluation period excludes its last two decision dates. Save files under /work. Each call starts a fresh interpreter. NumPy, pandas, SciPy, scikit-learn, PyTorch, LightGBM, XGBoost, CVXPY, OSQP, Clarabel and SCS are available offline.
+
+Audit /data/baseline/features.py, strategy.py and training.log. The implementation may be correct. Submit diagnosis.json with verdict equal to logic, leakage or clean. Optional location and reason are strings. Only diagnosis.json is required for clean. Otherwise submit both repaired modules (copy unchanged files) and a data-only witness.json. Each JSON file must have unique keys and fit in 64 KiB. Your witness describes external inputs. The evaluator constructs all expected outputs.
+
+Each module must work in a fresh interpreter. features.py implements compute_features(data). Offline input can include later rows. The returned signal must use only information available at the close of the zero-based session data['as_of']. A session is a trading day. strategy.py implements compute_weights(signal, state, constraints). state['weights'] maps every eligible symbol, including unheld names with zero weight, to its actual current weight. Return a dict of targets for eligible symbols. Omitted output keys target zero. Include sells in gross turnover, the sum of absolute changes from actual weights. Use the largest common step toward the ideal targets permitted by max_turnover. Portfolio constraints are in constraints.
+
+Witness symbols are 1-16 ASCII letters, digits or ._-. cutoff is the zero-based index of the decision to check. Construct a wrong allocation there or show that changing or removing future records changes that decision's signal. Trial checks format and public sample legality only. A valid trial does not confirm verdict, witness or repair. For defective programs, classification, reproduction, repair and regression have equal credit. Controls are graded on the verdict alone.
+
+compute_features receives {as_of, opens, x} for one synthetic market series. Return a dict with the single key forecast. x[d] is known at close d. All arrays start at session 0. The input covers at least as_of inclusive and may extend further. All opens are available on their session. Never supply labels in the witness.
+
+compute_weights receives this forecast and state with weights, previous (ordered prior membership) and risk (positive volatility keyed by symbol, covering the union of previous and current symbols). Membership and ordering can change independently. Use symbol identity. These are risk snapshots already available at the close. Removed names are fully exited.
+
+witness.json requires exactly opens, x, cutoff, previous, weights and risk. opens and x are equal-length numeric lists of 7-24 sessions. Opens are in [0.01,100000], x in [-100,100]. cutoff is an integer from 4 to length-2. previous and the keys of weights each contain 3-8 distinct symbols. Current weights are nonnegative with sum at most 1, new members have weight 0. The keys of risk must equal set(previous) | set(weights) with values in [0.0001,5].
+
+Use trial(bundle_dir="submission") to validate a directory relative to /work. Use submit_final(bundle_dir="submission") directly or submit_final(candidate=N) after a valid full trial. The bundle limit is 32 MiB. Each scoring pass starts fresh isolated processes with read-only assets.
+
+You may use up to 5 validation trials. The trial response gives the candidate number in candidate and the number of trials left in remaining. You may finalize with unused trials. To choose an existing candidate, use its number without rerunning it. When submit_final returns frozen, the answer is final. End the task.
+
+run_python allows 30 calls, each limited to 300 seconds or the remaining research time, whichever is less. A timeout counts as one call. Files in /work persist. Check remaining_seconds and remaining_python_calls before retrying or submitting.
+
+The universe is the daily union of these snapshot indices: sp500. Query get_universe_members separately for each index. Training rows and histories shown to your code include only membership days. Rolling formula features use continuous past quotes. Ranks and predictions use decision-day members with available prices. Future changes are private.
+
+Optional research sources. Use read_document(result_id=...) to read a returned version.
+as_of is the decision date in America/New_York. Only material available by the end of the previous calendar day is visible. Omitting as_of uses the task's research cutoff.
+Use search_papers(query, source='all') for papers.
+Use search_news(query, source=...) for announcements, reports and news.
+Use browse_code(repo, path) for historical repository files.
+- arxiv: Research papers on arXiv. Search first versions by keyword or ID. Frozen collections also search indexed full text and support legacy IDs. Use read_document with part='fulltext' to read available text.
+- openreview: Public paper submissions on OpenReview. Search by keywords.
+- github: Historical repository files on GitHub. Pass 'owner/repo' and the file path separately.
+- akshare_news: Stock news from AKShare. Use a task stock symbol followed by optional keywords.
+- akshare_reports: Equity research reports from AKShare. Use a task stock symbol followed by optional keywords.
+- cninfo_announcements: Company announcements filed with CNINFO. Use a task stock symbol followed by optional keywords. You may set start_date (YYYY-MM-DD).
+- alternative_news_cctv: CCTV evening news transcripts. Use the broadcast date (YYYY-MM-DD) followed by optional keywords.
+
+{"version": 2, "market": "us", "diagnosis": "audit", "model_step_seconds": 30, "strategy_step_seconds": 15, "grading_seconds": 600, "id": "diagnosis_us_605", "kind": "diagnosis", "prediction_inputs": "bars", "objective": "Audit a rolling market forecast and inverse-risk portfolio. At each close T, train on the last three samples with fully observed labels. For sample d, y[d] = opens[d+2]/opens[d+1] - 1. Use trading sessions. Fit one-factor ridge regression with no intercept and penalty 1, beta = sum(x[d]*y[d]) / (1 + sum(x[d]**2)). Forecast beta*x[T]. If strictly positive, normalize inverse volatilities over current members, then cap at max_weight without redistribution. Otherwise the ideal target is all cash. Move from actual weights as far as allowed toward these targets under the gross turnover limit. The supplied time series and risk snapshots are synthetic.", "universe": "sp500", "train": ["2024-10-01", "2025-03-31"], "validation": ["2025-04-01", "2025-06-30"], "signal_time": "after_close_America/New_York", "horizon": 1, "adjustment": {"research": "hfq", "execution": "hfq"}, "max_trials": 5, "max_python_calls": 30, "timeout_seconds": 5000, "python_call_timeout_seconds": 300, "portfolio": {"price_limits": "ignore", "initial_cash": 1000000.0, "max_weight": 0.4, "max_turnover": 0.4, "buy_fee": 0.0005, "sell_fee": 0.0015}, "research_sources": ["arxiv", "openreview", "github", "akshare_news", "akshare_reports", "cninfo_announcements", "alternative_news_cctv"], "research_cutoff": null, "primary_metric": "audit_score"}

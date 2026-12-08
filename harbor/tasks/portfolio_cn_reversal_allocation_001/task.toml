@@ -3,6 +3,7 @@ schema_version = "1.4"
 name = "quantbench/portfolio_cn_reversal_allocation_001"
 version = "1.0.0"
 [metadata]
+quantbench_root = "examples"
 quantbench_yaml = "portfolio/cn_reversal_allocation_001.yaml"
 [agent]
 timeout_sec = 5120

@@ -14,8 +14,10 @@ from .report import RunLogExists
 COLORS = {"DEBUG": 36, "INFO": 36, "WARNING": 33, "ERROR": 31, "CRITICAL": 31}
 SCREENING = {"validation": "验证复核", "admission": "入库评估"}
 PERIODS = {"train": "训练期（1/3）", "validation": "验证期（2/3）", "test": "测试期（3/3，尚未评分）"}
-RESEARCH = {"run_python": "运行研究代码", "get_data": "查询行情", "compute_result": "计算研究结果",
-            "aggregate_result": "汇总研究结果", "search_research": "检索研究资料", "read_research": "读取研究资料"}
+RESEARCH = {"run_python": "运行研究代码", "get_market_bars": "查询行情", "compute_result": "计算研究结果",
+            "aggregate_result": "汇总研究结果", "search_papers": "检索论文", "read_document": "读取研究资料",
+            "search_news": "检索新闻和公告", "browse_code": "查阅代码", "summarize_market_bars": "统计行情",
+            "get_trading_calendar": "查询交易日历", "get_universe_members": "查询指数成分", "get_symbol_meta": "查询证券信息"}
 DIALOGUE_LABELS = {"system": "系统提示", "tools": "工具定义", "user": "任务输入", "assistant": "模型回复",
                    "call": "工具参数", "result": "工具返回", "error": "工具错误", "interrupted": "模型中断"}
 
@@ -258,6 +260,9 @@ class TerminalProgress:
                 if status == "scored":
                     self._line("结果", "评分结果已写入 result.json")
                     return
+                if status == "no_valid_score":
+                    self._line("结果", "必测区间存在无效夏普比率，已保留逐期结果，本场无有效得分", "WARNING")
+                    return
                 code = re.fullmatch(r"agent_exit_(-?\d+)", status)
                 failure_stage = info.get("failure_stage")
                 stage = {"hidden_scoring": "隐藏回测", "validation": "试评"}.get(failure_stage, self.label)
@@ -308,7 +313,9 @@ def print_score_table(result, stream, *, log_path=None, run_path=None, run_info=
         for index, (label, value) in enumerate(run_info):
             table.add_row("运行信息" if index == 0 else "", label, Text(str(value)))
 
-    labels = {"rank_ic": "RankIC", "rank_icir": "RankICIR", "ic": "IC", "icir": "ICIR",
+    labels = {"incremental_ic": "增量 IC", "robust_incremental_ic": "稳健增量 IC",
+              "top_quintile_return": "最高五分组毛收益", "long_short_return": "高低组毛收益差",
+              "rank_ic": "RankIC", "rank_icir": "RankICIR", "ic": "IC", "icir": "ICIR",
               "ic_daily_std": "每日 IC 标准差", "rank_ic_daily_std": "每日 RankIC 标准差",
               "mse": "MSE", "mse_bps2": "MSE（bp²）", "rmse_bps": "RMSE（bp）", "arr": "年化收益率", "sr": "夏普比率", "cr": "卡玛比率",
               "mdd": "最大回撤", "mean_turnover": "日均换手率", "eligibility": "评分资格",
@@ -333,8 +340,21 @@ def print_score_table(result, stream, *, log_path=None, run_path=None, run_info=
         labels["rank_ic"] = "RankIC（主指标）"
 
     def metric_rows(key, value):
+        if key == "windows":
+            for window in value:
+                label = " 至 ".join(window["period"])
+                for title, side in (("基线", "baseline"), ("候选", "candidate")):
+                    data = window[side]
+                    sr = "无有效值" if data["sr"] is None else f"{data['sr']:.6g}"
+                    yield f"{label} {title}", (f"夏普 {sr}，最大回撤 {data['mdd']:.2%}，"
+                                           f"日均换手 {data['mean_turnover']:.2%}，费用 {data['fees']:.2f}")
+                delta = window["delta_sr"]
+                yield f"{label} 增量", "无有效值" if delta is None else f"{delta:+.6g}"
+            return
         if isinstance(value, dict):
             for field, item in value.items():
+                if field == "mse" and "mse_bps2" in value:
+                    continue
                 yield from metric_rows(f"{key}.{field}", item)
             return
         if key == "rank_ic" and value is None and result.get("primary_metric") == "rank_ic" and metrics.get("valid_days") == 0:
@@ -356,11 +376,15 @@ def print_score_table(result, stream, *, log_path=None, run_path=None, run_info=
         yield key, "—" if value is None else str(value)
 
     primary = result.get("primary_metric") or ("rank_ic" if "rank_ic" in metrics else "arr")
+    labels.update(valid_windows="有效区间数", audit_class="诊断类别", audit_score="诊断总分", verdict_correct="判型正确", reproduced="反例复现",
+                  fix_rate="错误消除率", preservation_rate="功能保留率", median_delta_sr="夏普比率增量中位数",
+                  win_rate="胜出区间比例", fees="交易费用", repair_rate="修复通过率", delta_sr="夏普比率增量", baseline_sr="基线夏普比率",
+                  **{"model.mse_bps2":"模型 MSE（bp²）", "model.rmse_bps":"模型 RMSE（bp）"})
     groups = {"隐藏回测": [], "参考因子": []}
     order = {key: i for i, key in enumerate(labels)}
     order[primary] = -1
     for key in metrics:
-        if run_info is None and key == "mse" and "mse_bps2" in metrics:
+        if key == "mse" and "mse_bps2" in metrics:
             continue
         group = "参考因子" if key == "library_similarity" else "隐藏回测"
         groups[group].extend(metric_rows(key, metrics[key]))

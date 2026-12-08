@@ -92,7 +92,7 @@ class FeatureLibrary:
             if managed and managed[1] != digest:
                 raise ValueError("snapshot content does not match its filename hash")
         return cls(doc, columns, is_standard, digest, qlib_columns,
-                   is_standard or any("$vwap" in columns[name] for name in qlib_columns))
+                   is_standard or any("$vwap" in source for source in columns.values()))
 
     def compute(self, panel):
         if self.standard:

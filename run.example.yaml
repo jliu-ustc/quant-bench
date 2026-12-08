@@ -1,29 +1,45 @@
 # Copy to run.yaml. Relative YAML paths start at this file's directory.
 harness: dataelf
-task: tasks/factor/cn_next_day_rank_001.yaml
+backtest: walk_forward  # v2 四类研究任务默认按季度重跑，fixed 保留单次运行
+task: examples/factor/cn_daily_001.yaml
 runs_dir: runs
 library_dir: factor-library  # Writable batch and publication store. Task YAML selects the input snapshot.
 factor_batch: null
 research_image: quant-bench-research:1
 data_mode: snapshot
 snapshot_dir: ../quant-bench-data/snapshots/v2.0-cn-full
-# Each path is independent. Set a path to null or omit it to disable that type.
+# Optional local databases. Null skips the local file for that material type.
 research:
   papers: null         # ../quant-bench-data/research/papers/v1.0.sqlite
   news: null           # ../quant-bench-data/research/news/v1.0.sqlite
   announcements: null  # ../quant-bench-data/research/announcements/v1.0.sqlite
   reports: null        # ../quant-bench-data/research/reports/v1.0.sqlite
   code: null           # ../quant-bench-data/research/code/v1.0.sqlite
+  web: null            # Optional historical web archive
+research_online: false  # Permit external paper/news/code lookup with frozen prices.
+research_cache: null    # Optional SQLite cache path.
 verify_snapshot: true
 
 harnesses:
+  # Register another trusted stdio MCP client here, then run ./run.sh my_agent.
+  # my_agent:
+  #   type: external
+  #   command: [python, ./agents/my_agent.py]
+  #   model: DeepSeek-V4.1-Flash
+  #   base_url: ${PJLAB_BASE_URL}
+  #   api_key: ${PJLAB_API_KEY}
+  #   max_tokens: 16384
+  #   env:
+  #     MY_AGENT_MODE: benchmark
   dataelf: &pi_model
     model: ""                 # Required, e.g. provider/model from Pi's configured models.
     # For a gateway configured entirely here, set base_url and api_key together.
     # base_url: https://your-gateway.example/v1
     # api_key: ${PJLAB_API_KEY}
     # api: openai-completions
-  pi: *pi_model               # Replace the alias with a separate model block if desired.
+  pi:
+    <<: *pi_model
+    max_tokens: null          # Per response. Use e.g. 16384, or null to inherit Pi's model setting.
   deepseekharness:
     model: deepseek-v4-flash
     api_key: ${DEEPSEEK_API_KEY}  # Or put the key directly in private run.yaml.
@@ -38,3 +54,57 @@ runtime:
   dataelf_cwd: null           # Optional DataElf checkout.
   node_bin_dir: null          # Optional directory containing node.
   no_proxy_extra: localhost,127.0.0.1
+
+research_image_v2: quant-bench-research:2
+snapshots:
+  cn: ../quant-bench-data/snapshots/v2.0-cn-full
+  us: ../quant-bench-data/snapshots/v2.0.1-us-sp500-vwap
+
+# 启用前应在目标集群执行 docs/gpu-prediction.md 中的隔离与回传验收。
+gpu:
+  enabled: false
+  backend: h_cluster
+  gpu_count: 1
+  max_jobs: 5
+  max_concurrent_jobs: 1
+  timeout_seconds: 1800
+  total_gpu_seconds: 3600
+  max_queue_pause_seconds: 1800
+  max_output_mib: 64
+  backends:
+    h_cluster:
+      type: cli
+      scheduler: rjob
+      runtime_note: 'GPU image includes NumPy, pandas and the CUDA driver. PyTorch is unavailable on this image.'
+      id_is_name: true
+      root: runs/gpu-jobs
+      storage_uri: gpfs://gpfs1/PROJECT/quant-bench-refactor/runs/gpu-jobs
+      params:
+        namespace: ailab-safeshared
+        charged_group: safeshared_gpu
+        image: registry.h.pjlab.org.cn/ailab/ml-base:22.04-pjlab-20251117
+      commands:
+        submit: [rjob, submit, '--name={name}', '--metadata-name={name}', '--namespace={namespace}',
+                 '--charged-group={charged_group}', --private-machine=group, --gpu=1, --cpu=2, --memory=8192,
+                 --host-network=false, --privileged=false, '--image={image}', '--mount={mount}:/qb',
+                 '--', python3, -I, -u, /qb/worker.py]
+        status: [rjob, get, '--namespace={namespace}', '{job_id}']
+        cancel: [rjob, stop, '--namespace={namespace}', '{job_id}']
+      job_pattern: 'created rjob_name:\s*([\w.-]+)'
+      state_pattern: 'rjob [\w.-]+ \(showname=.*?\):\s*(\w+)'
+      states: {Inqueue: QUEUED, Pending: QUEUED, Starting: QUEUED, Running: RUNNING,
+               Succeeded: SUCCEEDED, Failed: FAILED, Stopped: CANCELLED, Cancelled: CANCELLED, Timeout: TIMEOUT}
+    slurm_cluster:
+      type: cli
+      scheduler: slurm
+      root: runs/gpu-jobs
+      commands:
+        submit: [sbatch, --parsable, --gpus=1, '--job-name={name}', --export=NONE,
+                 /opt/quantbench/isolated-worker.sbatch, '{root}', '{timeout}']
+        status: [squeue, -h, -j, '{job_id}', -o, '%T']
+        history: [sacct, -n, -X, -j, '{job_id}', -o, State]
+        cancel: [scancel, '{job_id}']
+      job_pattern: '^(\d+)'
+      state_pattern: '^\s*(\w+)'
+      states: {PENDING: QUEUED, CONFIGURING: QUEUED, RUNNING: RUNNING, COMPLETING: RUNNING,
+               COMPLETED: SUCCEEDED, FAILED: FAILED, CANCELLED: CANCELLED, TIMEOUT: TIMEOUT, OUT_OF_MEMORY: FAILED}

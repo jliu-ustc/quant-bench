@@ -13,4 +13,4 @@ adjustment: {research: hfq}
 max_trials: 5
 max_python_calls: 15
 timeout_seconds: 5000
-research_sources: [arxiv, semantic_scholar, openreview, github, cninfo_announcements, akshare_reports, alternative_news_cctv, duckduckgo]
+research_sources: [arxiv, openreview, github, cninfo_announcements, akshare_reports, alternative_news_cctv]

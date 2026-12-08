@@ -1,4 +1,3 @@
-import json
 import os
 from pathlib import Path
 import tempfile
@@ -32,6 +31,18 @@ class FeatureLibraryTests(unittest.TestCase):
             pd.testing.assert_frame_equal(left.prediction_features(stage), right.prediction_features(stage),
                                           check_exact=True)
 
+    def test_custom_vwap_requires_snapshot_support(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "vwap.json"
+            save(path, {"schema_version": 1, "selected_through": "2023-12-01",
+                        "factors": [{"name": "relative", "source": "$vwap/$close-1"}]})
+            task = Task.model_validate(dict(gap_task("prediction").model_dump(),
+                                            factor_library_path=path, prediction_inputs="bars"))
+            self.assertTrue(task.feature_library.needs_vwap)
+            session = Session(task, Bars(), lambda *a, **kw: None)
+            result = session.prediction_features("validation")
+            self.assertTrue(result.relative.notna().any())
+
     def test_custom_file_cutoff_order_and_pinning(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -46,8 +57,8 @@ class FeatureLibraryTests(unittest.TestCase):
             save(taskfile, dict(config, factor_library_path="custom.json"))
             task = Task.load(taskfile)
             self.assertNotIn(str(root), str(task.public_config()))
-            self.assertEqual(set(public_tools(task)), {"run_python", "trial", "submit_final", "get_data",
-                                                     "search_interfaces", "describe_interface", "compute_result",
+            self.assertEqual(set(public_tools(task)), {"run_python", "trial", "submit_final", "get_market_bars",
+                                                     "get_trading_calendar", "summarize_market_bars", "compute_result",
                                                      "aggregate_result"})
             save(path, dict(doc, factors=list(reversed(rows))))
             session = Session(task, Bars(), lambda *a, **kw: None)

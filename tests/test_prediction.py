@@ -25,7 +25,8 @@ class PredictionTests(unittest.TestCase):
     def test_python_budget_defaults_and_task_overrides(self):
         config = sample("prediction").model_dump(exclude={"max_python_calls"})
         self.assertEqual(Task.model_validate(config).max_python_calls, 15)
-        for invalid in (0, 16, True, 1.5):
+        self.assertEqual(Task.model_validate(dict(config, max_python_calls=30)).max_python_calls, 30)
+        for invalid in (0, True, 1.5):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 Task.model_validate(dict(config, max_python_calls=invalid))
         with self.assertRaisesRegex(ValueError, "requires a prediction task"):
@@ -198,7 +199,7 @@ sys.path.insert(0, 'src')
 sys.path.insert(0, 'tests')
 from test_benchmark import TestSkill, sample
 from quant_bench.runner import Run
-from quant_bench.research.mcp import serve
+from quant_bench.research.gateway.mcp_server import serve
 run = Run(sample('prediction'), TestSkill(), sys.argv[1])
 try:
     serve(run)
@@ -210,7 +211,7 @@ finally:
             public = await client.initialize()
             self.assertIn("execute Python up to 15 times", public.instructions)
             self.assertIn("primary metric is mean daily cross-sectional RankIC", public.instructions)
-            self.assertEqual({t.name for t in (await client.list_tools()).tools}, {"run_python","trial","submit_final","get_data","aggregate_result","compute_result","search_interfaces","describe_interface"})
+            self.assertEqual({t.name for t in (await client.list_tools()).tools}, {"run_python","trial","submit_final","get_market_bars","aggregate_result","compute_result","get_trading_calendar","summarize_market_bars"})
 
             async def call(name, **args):
                 result = await client.call_tool(name, args, read_timeout_seconds=180)

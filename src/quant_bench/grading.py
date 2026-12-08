@@ -23,11 +23,48 @@ def load_grading_task(task_path, frozen):
     library_file = {
         "factor": "reference-library.json",
         "prediction": "feature-library.json",
+        "end_to_end": "feature-library.json",
+        "diagnosis": "feature-library.json",
     }.get(contract["kind"])
     archive = frozen / library_file if library_file else None
-    return Task.load(
+    task = Task.load(
         task_path, frozen_library=archive if archive and archive.is_file() else None
     )
+    if contract.get("walk_forward_fold") and not task.walk_forward_fold:
+        from .walk_forward import expand
+        matches = [t for t in expand(task) if t.id == contract["id"]]
+        if len(matches) != 1:
+            raise ValueError("frozen walk-forward task does not match base task")
+        task = matches[0]
+    # Restore historical research budgets only. Grading windows and rules are unchanged.
+    if task.version == 2 and not task.prediction_level:
+        if task.timeout_seconds == 8000 and contract.get("timeout_seconds") == 5000:
+            task = task.model_copy(update={"timeout_seconds": 5000})
+        if task.python_call_timeout_seconds == 300 and contract.get("python_call_timeout_seconds") is None:
+            task = task.model_copy(update={"python_call_timeout_seconds": None})
+    # Reverse only the published mining v1 -> v2 migration for pre-limit runs.
+    # Keep operator-owned windows, penalties, horizon and library. grade_run
+    # still compares the entire contract and the original implementation digest.
+    if (task.mining_rules and "python_call_timeout_seconds" not in contract
+            and (contract.get("mining_rules") or {}).get("rule") == "rank-mining-v1"):
+        config = task.model_dump()
+        config["python_call_timeout_seconds"] = None
+        config["mining_rules"].pop("min_residual_variance_ratio", None)
+        config["mining_rules"]["rule"] = "rank-mining-v1"
+        task = Task.model_validate(config)
+    return task
+
+
+def _legacy_mining_digest(task, parser="_factor_v1.py"):
+    """The pre-Alpha158 digest used the full parser text, not a file name."""
+    directory = Path(__file__).parent / "evaluation"
+    files = ["_mining_v1.py", parser, "metrics.py", "qlib_data.py"]
+    if task.mining_rules.rule == "rank-mining-v2":
+        files.append("mining.py")
+    return fingerprint(dict(
+        rules=task.mining_rules.model_dump(mode="json"), horizon=task.horizon,
+        library=task.reference_library.digest if task.reference_library else None,
+        implementation=[(directory / p).read_text() for p in files]))
 
 
 def grade_run(task, frozen, output, market, *, snapshot_store=None):
@@ -38,6 +75,34 @@ def grade_run(task, frozen, output, market, *, snapshot_store=None):
     raw = read(frozen / "result.json")
     contract = read(frozen / "task.json")
     current = task.model_dump(mode="json")
+    # Pre-audit records did not serialize these fields. Only the historical
+    # repair evaluator ever had an implicit equal-weight specification.
+    for field in ("prediction_level", "walk_forward_fold", "mining_rules", "diagnosis_rules", "baseline_features", "python_call_timeout_seconds"):
+        if field not in contract and (current.get(field) is None or
+                (field == "diagnosis_rules" and task.diagnosis == "repair"
+                 and raw.get("evaluator") == "diagnosis-daily-3-hfq")):
+            current.pop(field, None)
+    if task.prediction_level:
+        from .evaluation.forecast import rules_digest
+        if raw.get("rules_sha256") != rules_digest(task):
+            raise ValueError("prediction rules differ from frozen run")
+    old_parser = old_driver = False
+    if task.mining_rules:
+        from .evaluation.mining import rules_digest
+        if raw.get("rules_sha256") != rules_digest(task):
+            if raw.get("rules_sha256") == _legacy_mining_digest(task, "_factor_v2.py"):
+                old_parser = "pre_vwap"
+            elif raw.get("rules_sha256") == _legacy_mining_digest(task):
+                old_parser = True
+            else:
+                raise ValueError("mining rules differ from frozen run")
+    if task.diagnosis in ("audit", "fraction"):
+        from .evaluation.diagnosis import replay_uses_legacy_driver
+        old_driver = replay_uses_legacy_driver(task, raw.get("rules_sha256"))
+    if "diagnosis_trials" not in contract and current.get("diagnosis_trials") is None:
+        current.pop("diagnosis_trials", None)
+    if contract["version"] == 1:
+        current = {k: v for k, v in current.items() if k in contract}
     for doc in (current, contract):
         doc.pop("factor_library_path", None)  # installation paths can differ
     if contract != current or raw.get("evaluator") != task.evaluator_version:
@@ -92,9 +157,9 @@ def grade_run(task, frozen, output, market, *, snapshot_store=None):
             freeze = [event for event in events if event["event"] == "frozen"]
             if len(freeze) != 1 or freeze[0].get("sha256") != raw.get("sha256"):
                 raise ValueError("missing or inconsistent freeze record")
-            if run.research:
+            if task.bundled:
                 index = record.get("candidate")
-                if type(index) is not int or not 1 <= index <= task.max_trials:
+                if type(index) is not int or not 0 <= index <= task.max_trials:
                     raise CandidateError("invalid frozen candidate number")
                 relative = f"submissions/{index}.bundle"
                 if record.get("bundle") != relative or record.get("image") != freeze[
@@ -114,7 +179,7 @@ def grade_run(task, frozen, output, market, *, snapshot_store=None):
                     raise ValueError("frozen source digest mismatch")
                 run.final = record["source"]
             result["final"] = os.path.relpath(frozen / "submissions/final.json", output)
-            if run.research:
+            if task.bundled:
                 result["bundle"] = os.path.relpath(frozen / relative, output)
             previous = {}
             for line in (frozen / "events.jsonl").read_text().splitlines():
@@ -137,7 +202,23 @@ def grade_run(task, frozen, output, market, *, snapshot_store=None):
                         raise DataConflict(f"market data changed for {key[0]} {key[1]}")
 
             run.session.event = check_market
-            run.grade_final(result, submission_root=frozen)
+            from .evaluation.factor import legacy_parser
+            from .evaluation.strategy import legacy_allocation
+            parser_token = legacy_parser.set(old_parser)
+            driver_token = legacy_allocation.set(old_driver)
+            try:
+                run.grade_final(result, submission_root=frozen)
+            finally:
+                legacy_allocation.reset(driver_token)
+                legacy_parser.reset(parser_token)
+            for name in ("signals.parquet", "factors.parquet", "trades.parquet", "nav.parquet"):
+                artifact = run.report.path / name
+                if artifact.is_file():
+                    artifact.replace(output / name)
+            if task.diagnosis == "fraction":
+                for folder in run.report.path.glob("window-*"):
+                    if folder.is_dir():
+                        shutil.copytree(folder, output / folder.name, dirs_exist_ok=True)
             result["market_data_checks"] = {
                 "overlap": len(checked.keys() & previous.keys()),
                 "changed": len(changed),
