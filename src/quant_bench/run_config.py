@@ -11,6 +11,7 @@ import yaml
 from pydantic import ValidationError
 
 from .contracts import Task
+from .data.akshare_skill import DEFAULT_MARKET_CONCURRENCY
 
 
 class ConfigError(ValueError):
@@ -71,7 +72,49 @@ def check_native_model(pi, model):
     raise ConfigError(f"Pi 找不到已配置凭据的模型 {model}，请检查 model、runtime.pi_agent_dir 或配置 base_url 和 api_key")
 
 
-def configure(args, harness_names):
+def configure_data(args, cfg, directory):
+    if getattr(args, "online", False):
+        args.data_mode = "online"
+    else:
+        raw_mode = os.getenv("QUANT_BENCH_DATA_MODE") or setting(cfg, "data_mode") or "snapshot"
+        if raw_mode not in {"snapshot", "online"}:
+            raise ConfigError(f"data_mode 必须为 snapshot 或 online，当前为 {raw_mode}")
+        args.data_mode = raw_mode
+    if getattr(args, "snapshot", None) is None:
+        env_snap = os.getenv("QUANT_BENCH_SNAPSHOT_DIR")
+        cfg_snap = None if env_snap else setting(cfg, "snapshot_dir")
+        if env_snap:
+            args.snapshot = Path(env_snap).expanduser().absolute()
+        elif cfg_snap:
+            args.snapshot = config_path(directory, cfg_snap)
+    if not (getattr(args, "research_corpus", None) or os.getenv("QUANT_BENCH_RESEARCH_CORPUS")):
+        if "research" in cfg:
+            from .data.snapshot.corpus import RESEARCH_SOURCES
+
+            paths = section(cfg["research"] if cfg["research"] is not None else {}, "research", RESEARCH_SOURCES)
+            args.research_corpus = {}
+            for kind in paths:
+                if value := setting(paths, kind, "research."):
+                    path = config_path(directory, value)
+                    if args.data_mode == "snapshot" and not path.is_file():
+                        raise ConfigError(f"research.{kind} 找不到资料库文件 {path}")
+                    args.research_corpus[kind] = path
+        elif corpus := setting(cfg, "research_corpus"):
+            args.research_corpus = config_path(directory, corpus)
+    verify_val = cfg.get("verify_snapshot", True)
+    if type(verify_val) is not bool:
+        raise ConfigError("verify_snapshot 必须是布尔值")
+    if not getattr(args, "no_verify_snapshot", False):
+        args.verify_snapshot = verify_val
+    else:
+        args.verify_snapshot = False
+    if args.data_mode == "snapshot" and getattr(args, "snapshot", None) is not None:
+        snap_root = Path(args.snapshot)
+        if not (snap_root / "manifest.json").is_file() and not (snap_root / "view_manifest.json").is_file():
+            raise ConfigError(f"snapshot_dir 找不到有效的 manifest.json：{snap_root}")
+
+
+def configure(args, harness_names=None):
     path = args.config.expanduser().absolute()
     try:
         document = yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -82,8 +125,11 @@ def configure(args, harness_names):
         where = f"（第 {mark.line + 1} 行）" if mark else ""
         raise ConfigError(f"{path} 的 YAML 格式无效{where}") from None
     cfg = section(document, "配置", ("harness", "task", "runs_dir", "library_dir", "factor_batch",
-                                     "research_image", "runtime", "harnesses"))
+                                     "research_image", "data_mode", "snapshot_dir", "research", "research_corpus", "verify_snapshot",
+                                     "runtime", "harnesses"))
     directory = path.parent
+    if harness_names is None:  # Standalone MCP only needs the data settings.
+        return configure_data(args, cfg, directory)
     args.agent = (args.target if args.target in harness_names else None) or os.getenv("QUANT_BENCH_AGENT") or setting(cfg, "harness", required=True)
     if args.agent not in harness_names:
         raise ConfigError(f"未知的 harness {args.agent}，可用值为 {', '.join(harness_names)}")
@@ -104,18 +150,25 @@ def configure(args, harness_names):
     try:
         args.task_definition = Task.load(args.task)
     except ValidationError as exc:
-        fields = ", ".join(".".join(map(str, issue["loc"])) or "task" for issue in exc.errors())
+        fields = ", ".join(f'{".".join(map(str, issue["loc"])) or "task"} ({issue["msg"]})' for issue in exc.errors(include_input=False))
         raise ConfigError(f"任务 {args.task} 的字段无效：{fields}") from None
     except yaml.YAMLError:
         raise ConfigError(f"任务 {args.task} 的 YAML 格式无效") from None
+    except (ValueError, OSError) as exc:
+        raise ConfigError(f"任务 {args.task} 无法加载：{exc}") from None
     if args.factor_batch is None:
         args.factor_batch = setting(cfg, "factor_batch") or None
     image = os.getenv("QUANT_BENCH_IMAGE") or setting(cfg, "research_image")
     if image:
         os.environ["QUANT_BENCH_IMAGE"] = image
 
-    runtime = section(cfg.get("runtime", {}), "runtime", ("dataelf_bin", "pi_bin", "dsh_bin", "node_bin_dir",
+    configure_data(args, cfg, directory)
+
+    runtime = section(cfg.get("runtime", {}), "runtime", ("market_data_concurrency", "dataelf_bin", "pi_bin", "dsh_bin", "node_bin_dir",
                                                           "dataelf_cwd", "pi_agent_dir", "no_proxy_extra"))
+    args.market_data_concurrency = runtime.get("market_data_concurrency", DEFAULT_MARKET_CONCURRENCY)
+    if type(args.market_data_concurrency) is not int or args.market_data_concurrency < 1:
+        raise ConfigError("runtime.market_data_concurrency 必须是正整数")
     bypass = os.getenv("QUANT_BENCH_NO_PROXY_EXTRA") or setting(runtime, "no_proxy_extra")
     if bypass:
         existing = os.getenv("NO_PROXY") or os.getenv("no_proxy")

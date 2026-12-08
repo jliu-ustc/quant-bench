@@ -34,7 +34,7 @@ Result IDs last for the current run. Fetch new data when changing symbols, exten
 
 - For `request_error`, check the symbol against the task universe, dates against the training period, and column names against the available fields. For an unknown result ID, check the original receipt. Retry with the corrected arguments.
 - After a timeout or a temporary service interruption, you can retry the same request once while the run is open. If the failure persists, retain the interface name and the error.
-- Portfolio orders fill at the next trading day's open. A confirmed opening suspension or a zero-volume day prevents fills. The supplied portfolio tasks use `price_limits: directional`. A buy is skipped at the upper limit and a sell at the lower limit. Historical returns and momentum predictions use backward-adjusted closes. Actual fills use unadjusted opening prices. Cash dividends are credited on the ex-dividend date according to record-date holdings before target shares are calculated. If an order needs a missing opening price, the evaluator checks historical suspension records. Feedback identifies the symbol and date when suspension status cannot be confirmed.
+- Portfolio targets take effect at the next open. Returns use backward-adjusted prices. A confirmed opening suspension or a zero-volume day prevents fills. Directional limits use the unadjusted opening price and the supplied limit on the same basis. Fees apply to executed value.
 
 Use `trial` for validation feedback and `submit_final` to finalize as specified in the task. Market data queries and calculations on their results do not consume validation trials.
 
@@ -44,6 +44,6 @@ For `alternative_news_cctv`, select a CCTV evening news transcript by its broadc
 
 ## Return prediction tasks
 
-Use `run_python` to read `/data/train/bars.csv` for daily-bar tasks or `/data/train/alpha158.csv` for Alpha158 tasks. Daily bars come from this task's AKTools data session. The label `y` is the next trading day's close-to-close return. For internal validation, split by date and exclude training rows whose labels cross the split. Python calls share files under `/work`, so you can save scripts, train several models, and compare out-of-sample metrics. Inspect `exit_code` and `output` to diagnose failures.
+Use `run_python` to read `/data/train/bars.csv` for daily-bar tasks or the factor table named in the task (`/data/train/alpha158.csv` or `/data/train/features.csv`). Daily bars come from this task's AKTools data session. The label `y` is the return from the open on T+1 to the open on T+2 for a decision after the close on T. The last two trading days in each partition have no label. For internal validation, split by date and exclude training rows whose labels cross the split. Python calls share files under `/work`, so you can save scripts, train several models, and compare out-of-sample metrics. Inspect `exit_code` and `output` to diagnose failures.
 
 Put the chosen model weights, fitted preprocessing state, and `predict.py` in one directory. Load assets via relative paths. You can test `predict(history, as_of, symbols)` in the training container and check for a finite prediction for every requested symbol. Use `trial(bundle_dir="model")` to obtain validation metrics and `submit_final(candidate=N)` to freeze a successfully evaluated version.

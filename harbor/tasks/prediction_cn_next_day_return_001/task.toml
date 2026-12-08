@@ -1,0 +1,12 @@
+schema_version = "1.4"
+[task]
+name = "quantbench/prediction_cn_next_day_return_001"
+version = "1.0.0"
+[metadata]
+quantbench_yaml = "prediction/cn_next_day_return_001.yaml"
+[agent]
+timeout_sec = 5120
+[environment]
+docker_image = "quant-bench-research:1"
+[verifier]
+timeout_sec = 1850

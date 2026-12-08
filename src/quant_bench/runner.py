@@ -5,7 +5,7 @@ import tempfile
 import threading
 from pathlib import Path
 from .diagnostics import diagnostic_text
-from .contracts import CandidateError, DataConflict, DataUnavailable, MissingCapability
+from .contracts import CandidateError, DataConflict, DataUnavailable, MissingCapability, PREDICTION_PRIMARY_METRIC
 from .data.policy import BARS, FIELDS
 from .data.session import PartitionUnavailable, Session
 from .data.research_material import Materials
@@ -14,18 +14,45 @@ from .evaluation.prediction import score_bundle
 from .research.runtime import Research
 from .trace import TOOLS, request_summary, safe_error, request_tag
 from .report import Report, fingerprint
-from .factor_library import FactorLibrary
+from .factor_library import FactorLibrary, FactorReference
 
 
 class Run:
-    def __init__(self, task, skill, directory, *, progress=None, factor_batch=None, library_dir=None, library_version=None):
-        if not task.admission and (factor_batch or library_version):
-            raise ValueError("factor batch/version requires a factor task with an admission period")
+    def __init__(self, task, skill, directory, *, progress=None, factor_batch=None, library_dir=None, library_version=None, snapshot_store=None):
+        if (factor_batch or library_version) and not (task.reference_library and task.admission):
+            raise ValueError("factor batch/version requires factor_library_path and an admission period")
         self.task = task
-        self.report = Report(directory, task, progress)
-        self.session = Session(task, skill, self.report.event)
+        self.library_batch = None
+        if task.reference_library and task.admission:
+            store = FactorLibrary(library_dir)
+            self.report, self.library_batch = store.start_run(task, directory, progress, factor_batch, library_version)
+        else:
+            self.report = Report(directory, task, progress)
+        try:
+            self._initialize(task, skill, snapshot_store=snapshot_store)
+        except BaseException:
+            if self.library_batch:
+                self.library_batch.close()
+            raise
+
+    def _initialize(self, task, skill, *, snapshot_store=None):
+        if task.feature_library:
+            self.report.write("feature-library.json", task.feature_library.document)
+        self.snapshot_store = snapshot_store
+        self.data_mode = "snapshot" if snapshot_store is not None else "online"
+        self.session = Session(task, skill, self.report.event, snapshot_store=snapshot_store)
         self.started = time.monotonic()
-        self.materials = Materials(task, self.report.event, self.started + task.timeout_seconds) if task.research_sources else None
+        if task.research_sources:
+            if snapshot_store is not None:
+                from .data.snapshot.corpus import LocalMaterials
+                corpus = snapshot_store.research_store
+                if corpus is None and snapshot_store.manifest.schema_version == 1:
+                    raise DataUnavailable("snapshot is missing research/research_corpus.sqlite")
+                self.materials = LocalMaterials(task, self.report.event, self.started + task.timeout_seconds, corpus)
+            else:
+                self.materials = Materials(task, self.report.event, self.started + task.timeout_seconds)
+        else:
+            self.materials = None
         self.research = Research(self) if task.kind == "prediction" else None
         self.lock = threading.Lock()
         self.result = None
@@ -33,6 +60,7 @@ class Run:
         self.receipts = {}
         self.call_count = 0
         self.last_call = {}
+        self.defer_grading = False
         self.final = None
         self.client_tokens = None
         self.conflict = None
@@ -43,15 +71,22 @@ class Run:
         code_root = Path(__file__).parent
         hashes = {str(p.relative_to(code_root)): hashlib.sha256(p.read_bytes()).hexdigest()
                   for p in code_root.rglob("*") if p.suffix in {".py",".ts",".mjs",".md"}}
+        start_extra = {"data_mode": self.data_mode}
+        if self.snapshot_store is not None:
+            start_extra.update(snapshot_id=self.snapshot_store.snapshot_id, snapshot_sha256=self.snapshot_store.snapshot_sha256)
         self.report.event("start", evaluator=task.evaluator_version, adjustment=task.model_dump(mode="json")["adjustment"],
                           alphabench_commit="31bb94b", pyqlib=importlib.metadata.version("pyqlib"), code_sha256=fingerprint(hashes),
                           akshare=importlib.metadata.version("akshare"),
-                          aktools=importlib.metadata.version("aktools"))
+                          aktools=importlib.metadata.version("aktools"), **start_extra)
 
-        self.library = (FactorLibrary(library_dir).join(task, self.report, factor_batch, library_version)
-                        if task.admission else None)
-        if self.library:
-            self.report.event("library_pinned", batch=self.library.batch, version=self.library.version)
+        self.library = self.library_batch
+        if task.reference_library:
+            reference = task.reference_library
+            if self.library is None:
+                self.library = FactorReference(reference.digest, reference.members)
+            self.report.write("reference-library.json", reference.document)
+            self.report.event("library_pinned", batch=self.library_batch.batch if self.library_batch else None,
+                              version=self.library.version)
 
     def dispatch(self, name, args, request_id, *, client_tokens=None):
         with self.lock:
@@ -133,6 +168,7 @@ class Run:
         if self.research and name in {"run_python", "trial"}:
             deadline = self.started + self.task.timeout_seconds
             answer["remaining_seconds"] = max(0, int(deadline - time.monotonic()))
+            answer["remaining_python_calls"] = self.task.max_python_calls - self.research.python_calls
         self.receipts[request_id] = key, answer
         return answer
 
@@ -148,8 +184,6 @@ class Run:
             return self.materials.read(**args)
         if self.research and name in {"run_python", "trial", "submit_final"}:
             return self.prediction_action(name, args)
-        if self.task.prediction_inputs == "alpha158":
-            raise CandidateError("use the supplied Alpha158 training table")
         if name == "search_interfaces":
             return {"interfaces": [BARS] if args["keyword"].lower() in (BARS + " A股 股票 行情 日线 stock daily").lower() else []}
         if name == "describe_interface":
@@ -182,8 +216,8 @@ class Run:
             if not valid:
                 raise CandidateError("missing or oversized submission")
             self.report.write("submissions/final.json", {"source": source})
-            if self.library:
-                self.library.freeze(source)
+            if self.library_batch:
+                self.library_batch.freeze(source)
             self.final = source
             self.report.event("frozen", sha256=fingerprint(source))
             return {"status": "frozen"}
@@ -229,12 +263,15 @@ class Run:
         with tempfile.TemporaryDirectory(dir=root) as tmp:
             snapshot = Path(tmp) / "bundle"
             snapshot.mkdir(mode=0o755)
+            snapshot.chmod(0o755)
             digest = self.research.snapshot(args["bundle_dir"], snapshot)
             try:
                 self.report.notify("validating", candidate=index)
                 metrics = score_bundle(self.task, self.session, snapshot, self.research.image, "validation",
                                        120, deadline=self.started + self.task.timeout_seconds)
-                answer = {"status":"ok", "metrics":metrics}
+                answer = {"status": "ok", "primary_metric": PREDICTION_PRIMARY_METRIC, "metrics": metrics}
+                if metrics.get("valid_days") == 0:
+                    answer["feedback"] = "RankIC is undefined on every validation day. This candidate has no primary score."
             except CandidateError as exc:
                 answer = {"status":"invalid_candidate", "error":str(exc)}
             bundle = f"submissions/{index}.bundle"
@@ -252,8 +289,8 @@ class Run:
         return evaluate(self.task, self.session, source, stage)
 
     def close(self):
-        if self.library:
-            self.library.close()
+        if self.library_batch:
+            self.library_batch.close()
         if self.research:
             self.research.close()
 
@@ -269,8 +306,8 @@ class Run:
                 try:
                     self.result = self._finish(agent_status, usage, usage_source)
                 finally:
-                    if self.library:
-                        self.library.close()
+                    if self.library_batch:
+                        self.library_batch.close()
             return self.result
 
     def _finish(self, agent_status, usage, usage_source):
@@ -281,12 +318,22 @@ class Run:
         result = {"evaluator": self.task.evaluator_version, "task_id": self.task.id,
                   "adjustment": self.task.model_dump(mode="json")["adjustment"], "agent": agent_status, "trial_count": len(self.trials), "usage": usage,
                   "usage_source": (usage_source or "caller") if usage is not None else None,
-                  "submitted": self.final is not None, "scoring_status": "not_started"}
+                  "submitted": self.final is not None, "scoring_status": "not_started",
+                  "data_mode": self.data_mode}
+        if self.snapshot_store is not None:
+            result.update(snapshot_id=self.snapshot_store.snapshot_id, snapshot_sha256=self.snapshot_store.snapshot_sha256)
+        if self.research:
+            result.update(primary_metric=PREDICTION_PRIMARY_METRIC, python_calls=self.research.python_calls,
+                          max_python_calls=self.task.max_python_calls)
+        if self.task.feature_library:
+            result["feature_library_hash"] = self.task.feature_library.digest
         if getattr(self, "harness", None):
             result["harness"] = self.harness
         if self.library:
-            result.update(library_version=self.library.version, factor_batch=self.library.batch,
-                          publication=str(self.library.slot.parent.parent / "publication.json"))
+            result.update(library_version=self.library.version, factor_library_rules=self.task.factor_library_rules.model_dump())
+        if self.library_batch:
+            result.update(factor_batch=self.library_batch.batch,
+                          publication=str(self.library_batch.slot.parent.parent / "publication.json"))
         if self.final is not None:
             result["final"] = "submissions/final.json"
             if self.research:
@@ -298,43 +345,10 @@ class Run:
         elif self.missing:
             result.update(status="data_unavailable", error=self.missing, failure_stage=self.failure_stage)
         elif self.final is not None:
-            if self.library:
-                # Private post-freeze evidence. Publication rechecks the entire batch on one sample.
-                screening = {}
-                for stage in ("validation", "admission"):
-                    self.report.notify("screening", stage=stage)
-                    try:
-                        screening[stage] = self.score(self.final, stage)
-                    except (CandidateError, DataUnavailable) as exc:
-                        screening[stage] = {"status": "unavailable", "error": str(exc)}
-                        self.report.notify("screening_error", stage=stage, failure=exc)
-                    except Exception as exc:
-                        screening[stage] = {"status": "infrastructure_failure", "error": type(exc).__name__}
-                        self.report.event("screening_error", stage=stage, error_type=type(exc).__name__,
-                                          operator_fields={"failure": exc})
-                self.report.write("factor-screening.json", screening)
-                result["factor_screening"] = "factor-screening.json"
-            self.report.notify("hidden")
-            try:
-                if self.research:
-                    record = self.final
-                    metrics = score_bundle(self.task, self.session, self.report.path / record["bundle"],
-                                           record["image"], "test", 120)
-                    if self.task.prediction_inputs == "alpha158":
-                        result["primary_metric"] = "mse"
-                else:
-                    metrics = self.score(self.final, "test")
-                result.update(status="scored", metrics=metrics, scoring_status="scored")
-            except (CandidateError, DataUnavailable) as exc:
-                status = "invalid_candidate" if isinstance(exc, CandidateError) else "data_unavailable"
-                if isinstance(exc, DataConflict):
-                    status = "data_inconsistent"
-                result.update(status=status, error=str(exc), scoring_status="failed", failure_stage="hidden_scoring")
-                self.report.event("scoring_error", status=status, error_type=type(exc).__name__, operator_fields={"failure":exc})
-            except Exception as exc:
-                result.update(status="infrastructure_failure", error=f"{type(exc).__name__}: {exc}", scoring_status="failed",
-                              failure_stage="hidden_scoring")
-                self.report.event("scoring_error", status="infrastructure_failure", error_type=type(exc).__name__, operator_fields={"failure":exc})
+            if self.defer_grading:
+                result["status"] = "frozen"
+            else:
+                self.grade_final(result)
         else:
             # Partitions contain the whole task universe: a different successful
             # tool can prove that the previously unavailable partition recovered.
@@ -355,3 +369,52 @@ class Run:
         result["seconds"] = round(time.monotonic()-self.started, 3)
         self.report.write("result.json",result)
         return result
+
+    def pin_market(self):
+        if self.snapshot_store is not None:
+            self.report.write("snapshot-ref.json", {
+                "snapshot_id": self.snapshot_store.snapshot_id,
+                "snapshot_sha256": self.snapshot_store.snapshot_sha256,
+                "snapshot_path": str(self.snapshot_store.root),
+            })
+            return
+        from .data.market_snapshot import MarketSnapshot
+        self.session.skill = MarketSnapshot(self.session.skill, self.report.path / "market-snapshot")
+
+    def grade_final(self, result, *, submission_root=None):
+        """Score a frozen candidate using this run's trusted task, data and reference library."""
+        if self.library_batch:
+            # Private post-freeze evidence. Publication rechecks the entire batch on one sample.
+            screening = {}
+            for stage in ("validation", "admission"):
+                self.report.notify("screening", stage=stage)
+                try:
+                    screening[stage] = self.score(self.final, stage)
+                except (CandidateError, DataUnavailable) as exc:
+                    screening[stage] = {"status": "unavailable", "error": str(exc)}
+                    self.report.notify("screening_error", stage=stage, failure=exc)
+                except Exception as exc:
+                    screening[stage] = {"status": "infrastructure_failure", "error": type(exc).__name__}
+                    self.report.event("screening_error", stage=stage, error_type=type(exc).__name__,
+                                      operator_fields={"failure": exc})
+            self.report.write("factor-screening.json", screening)
+            result["factor_screening"] = "factor-screening.json"
+        self.report.notify("hidden")
+        try:
+            if self.research:
+                record = self.final
+                metrics = score_bundle(self.task, self.session, (submission_root or self.report.path) / record["bundle"],
+                                       record["image"], "test", 120)
+            else:
+                metrics = self.score(self.final, "test")
+            result.update(status="scored", metrics=metrics, scoring_status="scored")
+        except (CandidateError, DataUnavailable) as exc:
+            status = "invalid_candidate" if isinstance(exc, CandidateError) else "data_unavailable"
+            if isinstance(exc, DataConflict):
+                status = "data_inconsistent"
+            result.update(status=status, error=str(exc), scoring_status="failed", failure_stage="hidden_scoring")
+            self.report.event("scoring_error", status=status, error_type=type(exc).__name__, operator_fields={"failure":exc})
+        except Exception as exc:
+            result.update(status="infrastructure_failure", error=f"{type(exc).__name__}: {exc}", scoring_status="failed",
+                          failure_stage="hidden_scoring")
+            self.report.event("scoring_error", status="infrastructure_failure", error_type=type(exc).__name__, operator_fields={"failure":exc})

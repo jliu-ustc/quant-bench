@@ -5,15 +5,17 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import ExitStack, nullcontext, redirect_stdout, redirect_stderr
 from unittest.mock import AsyncMock, Mock, patch
 
 from quant_bench import cli
+from quant_bench.report import Report
 from quant_bench.agent.dataelf import forward_dialogue
 from quant_bench.contracts import CandidateError, DataUnavailable
 from quant_bench.progress import TerminalProgress, print_score_table
-from test_benchmark import ROOT
+from test_benchmark import ROOT, sample
 
 
 class ProgressTests(unittest.TestCase):
@@ -32,6 +34,22 @@ class ProgressTests(unittest.TestCase):
             if width == 120:
                 self.assertGreater(left, 0)
             self.assertIn("RankIC", stream.getvalue())
+
+    def test_prediction_table_shows_rank_target_and_basis_point_errors(self):
+        result = {"task_id": "prediction", "evaluator": "prediction-rankic-1-hfq", "trial_count": 1,
+                  "seconds": 1., "primary_metric": "rank_ic",
+                  "metrics": {"mse": 0.000225, "mse_bps2": 22500, "rmse_bps": 150,
+                              "rank_ic": None, "rank_icir": None, "valid_days": 0}}
+        stream = io.StringIO()
+        with patch.dict(os.environ, {"COLUMNS": "120"}):
+            print_score_table(result, stream)
+        text = stream.getvalue()
+        self.assertLess(text.index("RankIC（主指标）"), text.index("MSE（bp²）"))
+        self.assertIn("不可评估（有效排名日为 0）", text)
+        self.assertIn("RMSE（bp）", text)
+        self.assertNotIn("0.000225", text)
+        self.assertIn("22500", text)
+        self.assertIn("150", text)
 
     def test_table_explains_degenerate_factor_ir(self):
         for std, explanation in [(1e-14, "跨日波动近零"), (None, "有效日不足 2 天"), (.2, None)]:
@@ -69,7 +87,7 @@ class ProgressTests(unittest.TestCase):
     def invoke(self, task, agent=None, *, data_error=False, binary=None):
         stdout, stderr = io.StringIO(), io.StringIO()
         with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
-            argv = ["quant-bench", "run", str(ROOT / "tasks" / task), "--runs-dir", str(Path(root) / "runs")]
+            argv = ["quant-bench", "run", str(ROOT / "tests/tasks" / task), "--runs-dir", str(Path(root) / "runs"), "--online"]
             if binary:
                 argv.extend(["--dataelf", binary])
             stack.enter_context(patch.object(sys, "argv", argv))
@@ -91,17 +109,23 @@ class ProgressTests(unittest.TestCase):
             self.assertIn(str(run_path.resolve()), stderr.getvalue())
             for line in stderr.getvalue().splitlines():
                 self.assertRegex(line, r"^\[\d{2}/\d{2}/\d{2} \d{2}:\d{2}:\d{2}\] (INFO|WARNING|ERROR) \[[^]]+\] ")
+            log, = (Path(root) / "logs").glob("*.log")
             if status == 0:
                 self.assertIn("评测结果", stdout.getvalue())
                 self.assertIn("╭", stdout.getvalue())
                 self.assertIn("╯", stdout.getvalue())
                 self.assertIn(result["task_id"], stdout.getvalue())
                 self.assertNotIn('{"evaluator":', stdout.getvalue())
+                locations = stdout.getvalue().split("文件位置", 1)[1]
+                self.assertIn("运行日志", locations)
+                self.assertIn("结果目录", locations)
+                # Rich folds long paths across lines to fit the terminal.
+                values = "".join(row.split("│")[-2].strip() for row in locations.splitlines() if "│" in row)
+                self.assertEqual(values, str(log.resolve()) + str(run_path.resolve()))
             else:
                 self.assertEqual(stdout.getvalue(), "")
-            log, = (Path(root) / "logs").glob("*.log")
             self.assertEqual(log.stem, Path(run_path).name)
-            self.assertRegex(log.stem, rf"^{task.split('/')[0]}_[0-9a-f]{{32}}$")
+            self.assertRegex(log.stem, rf"^{task.split('/')[0]}_[0-9]{{8}}_[0-9]{{6}}$")
             self.assertEqual(log.stat().st_mode & 0o777, 0o600)
             text = log.read_text()
             self.assertIn("[初始化] 运行日志：", text)
@@ -114,6 +138,23 @@ class ProgressTests(unittest.TestCase):
         self.assertNotIn("PRIVATE", stderr.getvalue())
         self.assertNotIn("\033[", stderr.getvalue())
         return status, result, stderr.getvalue(), events
+
+    def test_existing_sibling_log_uses_next_second_without_overwrite(self):
+        with tempfile.TemporaryDirectory() as root, TerminalProgress(io.StringIO()) as progress:
+            root = Path(root)
+            logs = root / "logs"
+            logs.mkdir()
+            old = logs / "factor_20261202_235959.log"
+            old.write_text("previous run")
+            start = time.mktime((2026, 12, 2, 23, 59, 59, 0, 0, -1))
+            with patch("quant_bench.report.time", wraps=time) as clock:
+                clock.time.side_effect = [start + .75, start + .75, start + 1]
+                report = Report(root / "other-runs", sample("factor"), progress)
+                clock.sleep.assert_called_once_with(.25)
+            self.assertEqual(report.path.name, "factor_20261203_000000")
+            self.assertEqual(report.log_path, logs / (report.path.name + ".log"))
+            self.assertEqual(list(report.path.parent.iterdir()), [report.path])
+            self.assertEqual(old.read_text(), "previous run")
 
     def test_private_dialogue_is_live_and_handles_partial_writes(self):
         def agent(run, *_):
@@ -355,6 +396,13 @@ class ProgressTests(unittest.TestCase):
             status, result, _, _ = self.invoke("factor/cn_001.yaml", agent)
         self.assertEqual((status, result["submitted"], result["status"], result["agent"]),
                          (0, True, "scored", "agent_error"))
+
+    def test_frozen_waiting_for_verifier_is_informational(self):
+        stream = io.StringIO()
+        with TerminalProgress(stream) as progress:
+            progress("finished", status="frozen", submitted=True)
+        self.assertIn("INFO [提交] 答案已冻结", stream.getvalue())
+        self.assertNotIn("ERROR", stream.getvalue())
 
     def test_hidden_failure_reports_frozen_answer(self):
         def agent(run, *_):

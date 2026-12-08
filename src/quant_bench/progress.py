@@ -8,6 +8,7 @@ import traceback
 
 from .contracts import FACTOR_IR_STD_ATOL
 from .diagnostics import redact, secret_values
+from .report import RunLogExists
 
 
 COLORS = {"DEBUG": 36, "INFO": 36, "WARNING": 33, "ERROR": 31, "CRITICAL": 31}
@@ -115,10 +116,14 @@ class TerminalProgress:
         directory.mkdir(mode=0o700, exist_ok=True)
         path = directory / f"{run_path.name}.log"
         with self.lock:
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            try:
+                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            except FileExistsError as exc:
+                raise RunLogExists(path) from exc
             self.log = PrivateLog(os.fdopen(fd, "w", encoding="utf-8", errors="backslashreplace"), self.redact)
             self._line("初始化", f"运行日志：{path}")
             self._line("初始化", f"结果目录：{run_path}")
+        return path
 
     def _line(self, label, message, level="INFO"):
         self.last = self.clock()
@@ -247,6 +252,9 @@ class TerminalProgress:
                 status = info["status"]
                 if info.get("agent_error"):
                     self._line("Agent", info["agent_error"], "ERROR")
+                if status == "frozen":
+                    self._line("提交", "答案已冻结，等待独立评分")
+                    return
                 if status == "scored":
                     self._line("结果", "评分结果已写入 result.json")
                     return
@@ -272,7 +280,7 @@ class TerminalProgress:
                 self._line(stage, reason, "ERROR")
 
 
-def print_score_table(result, stream):
+def print_score_table(result, stream, *, log_path=None, run_path=None, run_info=None):
     from rich import box
     from rich.align import Align
     from rich.console import Console
@@ -281,22 +289,28 @@ def print_score_table(result, stream):
 
     table = Table(title="评测结果", title_style="bold", box=box.ROUNDED, border_style="cyan",
                   header_style="bold cyan", highlight=False)
-    table.add_column("分组", style="bold", vertical="top")
-    table.add_column("项目")
+    table.add_column("分组", style="bold", vertical="top", overflow="fold")
+    table.add_column("项目", overflow="fold")
     table.add_column("结果", overflow="fold")
-    table.add_row("运行信息", "任务", result["task_id"])
-    table.add_row("", "智能体", result.get("harness", "—"))
-    table.add_row("", "评分器", result["evaluator"])
-    table.add_row("", "试评次数", str(result["trial_count"]))
-    table.add_row("", "耗时", f"{result['seconds']:.2f} 秒")
-    if result.get("usage") is not None:
-        table.add_row("", "Token 用量", f"{result['usage']:,}")
-    if result.get("factor_batch"):
-        table.add_row("", "因子批次", result["factor_batch"])
+    if run_info is None:
+        table.add_row("运行信息", "任务", result["task_id"])
+        table.add_row("", "智能体", result.get("harness", "—"))
+        table.add_row("", "评分器", result["evaluator"])
+        if "python_calls" in result:
+            table.add_row("", "Python 执行次数", f'{result["python_calls"]}/{result["max_python_calls"]}')
+        table.add_row("", "试评次数", str(result["trial_count"]))
+        table.add_row("", "耗时", f"{result['seconds']:.2f} 秒")
+        if result.get("usage") is not None:
+            table.add_row("", "Token 用量", f"{result['usage']:,}")
+        if result.get("factor_batch"):
+            table.add_row("", "因子批次", result["factor_batch"])
+    else:
+        for index, (label, value) in enumerate(run_info):
+            table.add_row("运行信息" if index == 0 else "", label, Text(str(value)))
 
     labels = {"rank_ic": "RankIC", "rank_icir": "RankICIR", "ic": "IC", "icir": "ICIR",
               "ic_daily_std": "每日 IC 标准差", "rank_ic_daily_std": "每日 RankIC 标准差",
-              "mse": "MSE", "arr": "年化收益率", "sr": "夏普比率", "cr": "卡玛比率",
+              "mse": "MSE", "mse_bps2": "MSE（bp²）", "rmse_bps": "RMSE（bp）", "arr": "年化收益率", "sr": "夏普比率", "cr": "卡玛比率",
               "mdd": "最大回撤", "mean_turnover": "日均换手率", "eligibility": "评分资格",
               "pairs": "有效股票日", "eligible_pairs": "应评股票日", "n_dates": "有得分的交易日",
               "valid_days": "有效交易日", "eligible_days": "可排名交易日", "sessions": "回测交易日",
@@ -312,15 +326,20 @@ def print_score_table(result, stream):
                 "indeterminate": "不可判定", "ok": "可判定", "no_eligible_days": "没有可排名交易日",
                 "missing_scores": "因子值缺失", "insufficient_valid_days": "有效交易日不足"}
 
-    metrics = result.get("metrics", {})
+    metrics = result.get("metrics") or {}
     ir_std = {"icir": "ic_daily_std", "rank_icir": "rank_ic_daily_std"}
+
+    if result.get("primary_metric") == "rank_ic":
+        labels["rank_ic"] = "RankIC（主指标）"
 
     def metric_rows(key, value):
         if isinstance(value, dict):
             for field, item in value.items():
                 yield from metric_rows(f"{key}.{field}", item)
             return
-        if key == "reasons":
+        if key == "rank_ic" and value is None and result.get("primary_metric") == "rank_ic" and metrics.get("valid_days") == 0:
+            value = "不可评估（有效排名日为 0）"
+        elif key == "reasons":
             value = "、".join(statuses.get(reason, reason) for reason in value) or "—"
         elif key in ir_std and value == 0 and ir_std[key] in metrics:
             std = metrics[ir_std[key]]
@@ -341,6 +360,8 @@ def print_score_table(result, stream):
     order = {key: i for i, key in enumerate(labels)}
     order[primary] = -1
     for key in metrics:
+        if run_info is None and key == "mse" and "mse_bps2" in metrics:
+            continue
         group = "参考因子" if key == "library_similarity" else "隐藏回测"
         groups[group].extend(metric_rows(key, metrics[key]))
     for group, rows in groups.items():
@@ -350,4 +371,11 @@ def print_score_table(result, stream):
             for index, (key, value) in enumerate(rows):
                 style = "bold" if key == primary else ""
                 table.add_row(group if index == 0 else "", Text(labels.get(key, key), style=style), Text(value, style=style))
+    if log_path is not None or run_path is not None:
+        table.add_section()
+        group = "文件位置"
+        for label, path in (("运行日志", log_path), ("结果目录", run_path)):
+            if path is not None:
+                table.add_row(group, label, Text(str(path)))
+                group = ""
     Console(file=stream, markup=False, highlight=False).print(Align.center(table, pad=False))

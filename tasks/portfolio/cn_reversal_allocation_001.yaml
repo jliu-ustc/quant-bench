@@ -1,0 +1,54 @@
+version: 1
+id: portfolio_cn_reversal_allocation_001
+kind: portfolio
+objective: >-
+  Allocate a long-only portfolio after each close using the supplied five-day reversal
+  signal, recent stock returns and current holdings. Seek high annualized portfolio
+  return after trading costs. Set target weights within the position and turnover limits.
+  Cash is allowed. Orders execute at the next trading day's open under the task's
+  execution rules.
+universe:
+  - sh600000
+  - sh600036
+  - sh601601
+  - sh600030
+  - sh600600
+  - sz000858
+  - sh600887
+  - sh600660
+  - sh600066
+  - sh600276
+  - sz000538
+  - sh600309
+  - sh601899
+  - sh601088
+  - sh600028
+  - sh600900
+  - sh601006
+  - sh600009
+  - sh600104
+  - sz002415
+train: [2024-10-01, 2025-03-31]
+validation: [2025-04-01, 2025-06-30]
+test: [2025-07-01, 2025-09-30]
+signal_time: after_close_Asia/Shanghai
+horizon: 1
+adjustment: {research: hfq, execution: hfq}
+max_trials: 5
+timeout_seconds: 5000
+portfolio:
+  price_limits: directional
+  initial_cash: 1000000
+  max_weight: 0.12
+  max_turnover: 0.40
+  buy_fee: 0.0005
+  sell_fee: 0.0015
+research_sources:
+  - arxiv
+  - semantic_scholar
+  - openreview
+  - github
+  - cninfo_announcements
+  - akshare_reports
+  - alternative_news_cctv
+  - duckduckgo

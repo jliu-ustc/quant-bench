@@ -6,7 +6,6 @@ from contextvars import ContextVar
 from typing import Annotated
 from pydantic import Field
 from quant_bench.data.policy import BarField
-from quant_bench.data.research_material import research_guidance
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.types import CallToolResult, TextContent
 
@@ -18,14 +17,10 @@ connection_id = ContextVar("mcp_connection_id", default="stdio")
 
 
 def build_server(run, *, on_freeze=None, skill_file=None):
-    public = run.task.public_config()
-    guidance = instructions(run.task)
-    if run.materials:
-        guidance += "\n" + research_guidance(run.task.research_sources)
-    if skill_file and run.task.prediction_inputs != "alpha158":
-        from pathlib import Path
-        guidance += "\n" + Path(skill_file).read_text(encoding="utf-8")
-    server = MCPServer("quant-bench", instructions=guidance + "\n" + json.dumps(public, ensure_ascii=False))
+    guidance = getattr(run, "task_instruction", None)
+    if guidance is None:
+        guidance = instructions(run.task, skill_file=skill_file)
+    server = MCPServer("quant-bench", instructions=guidance)
 
     async def dispatch(ctx, name, args, request_id, *, client_tokens=None):
         key = ("client:" + request_id) if request_id is not None else (f"mcp:{connection_id.get()}:{ctx.request_id}")
@@ -59,42 +54,40 @@ def build_server(run, *, on_freeze=None, skill_file=None):
             """Read a page from the exact version returned by search_research."""
             return await dispatch(ctx, "read_research", dict(result_id=result_id, offset=offset, part=part, as_of=as_of), request_id)
 
-    if run.task.admission:
+    if run.task.reference_library:
         @server.tool()
         async def list_reference_factors(ctx: Context, offset: int = 0, limit: int = 20,
                                          request_id: str | None = None) -> dict:
             """List formulas in this run's fixed reference library. Pagination starts at zero."""
             return await dispatch(ctx, "list_reference_factors", dict(offset=offset, limit=limit), request_id)
 
-    if run.task.prediction_inputs != "alpha158":
-        @server.tool()
-        async def search_interfaces(keyword: str, ctx: Context, request_id: str | None = None) -> dict:
-            """List matching market data interfaces for this task."""
-            return await dispatch(ctx, "search_interfaces", {"keyword": keyword}, request_id)
+    @server.tool()
+    async def search_interfaces(keyword: str, ctx: Context, request_id: str | None = None) -> dict:
+        """List matching market data interfaces for this task."""
+        return await dispatch(ctx, "search_interfaces", {"keyword": keyword}, request_id)
 
-        @server.tool()
-        async def describe_interface(interface: str, ctx: Context, request_id: str | None = None) -> dict:
-            """Describe fields and training dates."""
-            return await dispatch(ctx, "describe_interface", {"interface": interface}, request_id)
+    @server.tool()
+    async def describe_interface(interface: str, ctx: Context, request_id: str | None = None) -> dict:
+        """Describe fields and training dates."""
+        return await dispatch(ctx, "describe_interface", {"interface": interface}, request_id)
 
-        @server.tool()
-        async def aggregate_result(result_id: str, column: str, operation: str, ctx: Context,
-                                   request_id: str | None = None) -> dict:
-            """Aggregate an entire market data result."""
-            return await dispatch(ctx, "aggregate_result", dict(result_id=result_id, column=column,
-                                                               operation=operation), request_id)
+    @server.tool()
+    async def aggregate_result(result_id: str, column: str, operation: str, ctx: Context,
+                               request_id: str | None = None) -> dict:
+        """Aggregate an entire market data result."""
+        return await dispatch(ctx, "aggregate_result", dict(result_id=result_id, column=column,
+                                                           operation=operation), request_id)
 
-        @server.tool()
-        async def compute_result(result_id: str, source: str, ctx: Context, request_id: str | None = None) -> dict:
-            """Compute on all rows of a market data result."""
-            return await dispatch(ctx, "compute_result", dict(result_id=result_id, source=source), request_id)
+    @server.tool()
+    async def compute_result(result_id: str, source: str, ctx: Context, request_id: str | None = None) -> dict:
+        """Compute on all rows of a market data result."""
+        return await dispatch(ctx, "compute_result", dict(result_id=result_id, source=source), request_id)
 
-        @server.tool()
-        async def get_data(symbol: str, start: str, end: str, columns: Annotated[list[BarField], Field(min_length=1)],
-                           ctx: Context, request_id: str | None = None) -> dict:
-            """Query training bars. The date is returned automatically; do not include date in columns."""
-            return await dispatch(ctx, "get_data", dict(symbol=symbol, start=start, end=end, columns=columns), request_id)
-
+    @server.tool()
+    async def get_data(symbol: str, start: str, end: str, columns: Annotated[list[BarField], Field(min_length=1)],
+                       ctx: Context, request_id: str | None = None) -> dict:
+        """Query training bars. The date is returned automatically; do not include date in columns."""
+        return await dispatch(ctx, "get_data", dict(symbol=symbol, start=start, end=end, columns=columns), request_id)
 
     if run.research:
         @server.tool()
@@ -104,7 +97,7 @@ def build_server(run, *, on_freeze=None, skill_file=None):
 
         @server.tool()
         async def trial(bundle_dir: str, ctx: Context, request_id: str | None = None) -> dict:
-            """Validate a snapshot of a /work-relative inference bundle."""
+            """Validate a snapshot of a /work-relative inference bundle. The primary score is mean daily cross-sectional RankIC (higher is better)."""
             return await dispatch(ctx, "trial", {"bundle_dir": bundle_dir}, request_id)
 
         @server.tool()

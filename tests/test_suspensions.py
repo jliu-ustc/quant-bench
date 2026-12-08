@@ -45,8 +45,8 @@ class SuspensionTests(unittest.TestCase):
         history = History(rows)
         task = sample("portfolio").model_copy(update={"universe":[SYMBOL]})
         session = Session(task, history, lambda *a, **kw: None)
-        session.partition("validation")
-        return session, session.execution_panels["validation"], task.validation, history
+        panel = session.partition("validation")
+        return session, panel, task.validation, history
 
     def test_realistic_gap_marks_holding_and_trades_on_resumption(self):
         session, panel, dates, history = self.panel([RECORD])
@@ -56,7 +56,7 @@ class SuspensionTests(unittest.TestCase):
  assert s['cash'] == 50 and abs(s['weights']['sh600000'] - 60/110) < 1e-6
  return {}"""
         result = score(sell, panel, dates, RULES, session.confirmed_open_halt)
-        self.assertAlmostEqual(result["mean_turnover"], (.5 + 65/110)/3)
+        self.assertAlmostEqual(result["mean_turnover"], (.5 + 65/115)/3)
         self.assertAlmostEqual(result["arr"], 1.15**84 - 1)
         buy = "def weights(s): return {'sh600000': .5} if s['date']=='2024-01-03' else {}"
         self.assertEqual(score(buy,panel,dates,RULES,session.confirmed_open_halt)["mean_turnover"], 0)

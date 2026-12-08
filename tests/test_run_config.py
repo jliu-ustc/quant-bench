@@ -18,7 +18,7 @@ class ConfigTests(unittest.TestCase):
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.path = self.directory / "operator settings.yaml"
         self.task = self.directory / "a task.yaml"
-        self.task.write_bytes((ROOT / "tasks/factor/cn_001.yaml").read_bytes())
+        self.task.write_bytes((ROOT / "tests/tasks/factor/cn_001.yaml").read_bytes())
         self.cfg = {
             "task": self.task.name, "runs_dir": "results here", "harness": "deepseekharness",
             "harnesses": {"deepseekharness": {"model": "dsh-default", "api_key": "${MY_DSH_KEY}"},
@@ -46,6 +46,39 @@ class ConfigTests(unittest.TestCase):
         self.invoke("--check-config")
         self.assertIn("dsh-default", self.stdout.getvalue())
         self.assertFalse((self.directory/"results here").exists())
+
+    def test_research_paths(self):
+        papers = self.directory / "papers.sqlite"
+        papers.touch()
+        self.cfg.update(research={"papers": papers.name, "news": None}, research_corpus="legacy.sqlite")
+        with patch.object(cli, "_run") as run:
+            self.invoke()
+            self.assertEqual(run.call_args.args[0].research_corpus, {"papers": papers})
+            self.invoke("--research-corpus", str(papers))
+            self.assertEqual(run.call_args.args[0].research_corpus, papers)
+            with patch.object(sys, "argv", ["quant-bench", "mcp", str(self.task), "--config", str(self.path)]):
+                cli.main()
+                self.assertEqual(run.call_args.args[0].research_corpus, {"papers": papers})
+            self.cfg["research"] = {"news": None}
+            self.invoke()
+            self.assertEqual(run.call_args.args[0].research_corpus, {})
+        for bad in ({"paper": papers.name}, {"news": "absent.sqlite"}, {"reports": 1}):
+            self.cfg["research"] = bad
+            with self.subTest(bad=bad), self.assertRaises(SystemExit):
+                self.invoke("--check-config")
+
+    def test_market_concurrency_default_override_and_invalid_values(self):
+        with patch.object(cli, "_run") as run:
+            self.invoke()
+            self.assertEqual(run.call_args.args[0].market_data_concurrency, 8)
+            self.cfg["runtime"]["market_data_concurrency"] = 4
+            self.invoke()
+            self.assertEqual(run.call_args.args[0].market_data_concurrency, 4)
+        for value in (0, -1, True, "8", 2.5, None):
+            with self.subTest(value=value), self.assertRaises(SystemExit):
+                self.cfg["runtime"]["market_data_concurrency"] = value
+                self.invoke("--check-config")
+            self.assertIn("runtime.market_data_concurrency", self.stderr.getvalue())
 
     def test_selected_key_and_model_are_required(self):
         for field, value, expected in [("api_key", "${MISSING}", "MISSING"),

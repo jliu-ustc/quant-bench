@@ -43,7 +43,7 @@ def retrieve(source, query, cutoff, seconds):
 
 
 SOURCE_GUIDANCE = {
-    "arxiv": "Research papers on arXiv. Search by keywords or a modern numeric arXiv ID. To read a verified PDF, use part='fulltext' with read_research.",
+    "arxiv": "Research papers on arXiv. Search first versions by keyword or ID. Frozen collections also search indexed full text and support legacy IDs. Use read_research with part='fulltext' to read available text.",
     "semantic_scholar": "Research papers indexed by Semantic Scholar. Search by keywords.",
     "openreview": "Public paper submissions on OpenReview. Search by keywords.",
     "github": "Historical repository files on GitHub. Use 'owner/repo path/to/file'.",

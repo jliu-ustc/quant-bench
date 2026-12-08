@@ -1,12 +1,10 @@
 version: 1
-id: factor_cn_001_library_smoke
+id: factor_cn_001_research
 kind: factor
-objective: Construct a cross-sectional factor for the given stocks that predicts the next trading day's close-to-close return.
+objective: Construct a cross-sectional factor for the given stocks that predicts the return from the open on T+1 to the open on T+2.
 universe: [sh600000, sh600036, sh601398, sz000001, sh600519]
-train: [2022-12-01, 2023-06-30]
-validation: [2023-07-01, 2023-12-31]
-admission: [2024-01-01, 2024-06-30]
-factor_library_scope: smoke
+train: [2023-01-01, 2023-12-31]
+validation: [2024-01-01, 2024-06-30]
 test: [2024-07-01, 2024-12-31]
 signal_time: after_close_Asia/Shanghai
 horizon: 1

@@ -17,14 +17,15 @@ class PartitionUnavailable(DataUnavailable):
 
 
 class Session:
-    def __init__(self, task, skill, event):
+    def __init__(self, task, skill, event, *, snapshot_store=None):
         self.task = task
         self.skill = skill
         self.event = event
+        self.snapshot_store = snapshot_store
         self.halt_reports = {}
         self.partitions = {}
-        self.execution_panels = {}
-        self.corporate_data = {}
+        self.adjustment_factors = {}
+        self.dividend_records = {}
         self.feature_panels = {}
         self.handles = {}
         self.days = None
@@ -47,6 +48,11 @@ class Session:
         return rows
 
     def confirmed_open_halt(self, symbol, date, source_row_missing):
+        if self.snapshot_store is not None:
+            confirmed = self.snapshot_store.confirmed_open_halt(symbol, date)
+            self.event("suspension_check", symbol=symbol, date=str(date.date()), confirmed=confirmed,
+                       source_row_missing=source_row_missing)
+            return confirmed
         if date not in self.halt_reports:
             try:
                 self.halt_reports[date] = self.fetch(suspensions.REPORT, {"date": date.strftime("%Y%m%d")})
@@ -79,35 +85,97 @@ class Session:
 
     def _load_partition(self, period):
         start, end = getattr(self.task, period)
+        minimum = 2 if self.task.kind == "portfolio" else 3
+        if self.snapshot_store is not None:
+            if self.days is None:
+                self.days = self.snapshot_store.calendar("cn")
+                self.event("source", interface="local_snapshot_calendar", params={"market": "cn"},
+                           rows=len(self.days), sha256=self.snapshot_store.snapshot_sha256)
+            dates = self.days[(self.days >= str(start)) & (self.days <= str(end))]
+            if len(dates) < minimum:
+                raise DataUnavailable("calendar missing or evaluation period too short")
+            if period != "train":
+                previous = self.task.periods[self.task.periods.index(period) - 1]
+                previous_end = getattr(self.task, previous)[1]
+                dates = self.days[(self.days > str(previous_end)) & (self.days <= str(end))]
+            research_panel, execution_panel = self.snapshot_store.load_market_panels(
+                self.task.universe,
+                dates,
+                research_price=self.task.research_price,
+                portfolio=(self.task.kind == "portfolio"),
+                market="cn",
+            )
+            if execution_panel is not None:
+                research_panel = research_panel.join(execution_panel)
+            self.event(
+                "source",
+                interface="local_snapshot_partition",
+                params={
+                    "period": period,
+                    "start": str(dates[0].date()),
+                    "end": str(dates[-1].date()),
+                    "research_price": self.task.research_price,
+                    "symbols": len(self.task.universe),
+                },
+                rows=len(research_panel),
+                sha256=self.snapshot_store.snapshot_sha256,
+            )
+            return research_panel
+
         if self.days is None:
             self.days = pd.DatetimeIndex(pd.to_datetime([
                 r["trade_date"] for r in self.fetch(CALENDAR, {})])).normalize().sort_values()
             if self.days.has_duplicates:
                 raise DataConflict("duplicate trading sessions")
         dates = self.days[(self.days >= str(start)) & (self.days <= str(end))]
-        if len(dates) < 2:
+        if len(dates) < minimum:
             raise DataUnavailable("calendar missing or evaluation period too short")
         if period != "train":
             previous = self.task.periods[self.task.periods.index(period) - 1]
             previous_end = getattr(self.task, previous)[1]
             dates = self.days[(self.days > str(previous_end)) & (self.days <= str(end))]
-        if self.task.research_price == "hfq":
-            with ThreadPoolExecutor(max_workers=2) as pool:
-                pairs = list(pool.map(lambda symbol: self._adjusted_panels(symbol, dates), self.task.universe))
-            frames, execution = zip(*pairs)
+        # One job per symbol keeps each stock's adjustment checks in order.
+        workers = min(len(self.task.universe), getattr(self.skill, "concurrency", 2))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
             if self.task.kind == "portfolio":
-                self.execution_panels[period] = pd.concat(execution, keys=self.task.universe, names=["symbol", "date"])
-        else:
-            frames = []
-            for symbol in self.task.universe:
-                frame = self._bars(symbol, dates, "")
-                aligned = frame.reindex(dates)
-                if self.task.kind == "portfolio":
-                    aligned["source_row_missing"] = ~dates.isin(frame.index)
-                frames.append(aligned)
+                load = self._portfolio_panel
+            elif self.task.research_price == "hfq":
+                load = self._adjusted_panel
+            else:
+                load = self._unadjusted_panel
+            frames = list(pool.map(lambda symbol: load(symbol, dates), self.task.universe))
         return pd.concat(frames, keys=self.task.universe, names=["symbol", "date"])
 
-    def _adjusted_panels(self, symbol, dates):
+    def _factors(self, symbol):
+        if symbol not in self.adjustment_factors:
+            factors = pd.DataFrame(self.fetch(BARS, {"symbol": symbol, "adjust": "hfq-factor"}))
+            if factors.empty or not {"date", "hfq_factor"}.issubset(factors):
+                raise DataUnavailable(f"{symbol}: missing hfq-factor series")
+            factors.index = pd.to_datetime(factors.date).dt.normalize()
+            series = pd.to_numeric(factors.hfq_factor).sort_index()
+            if series.index.has_duplicates:
+                raise DataConflict(f"{symbol}: duplicate hfq factor date")
+            self.adjustment_factors[symbol] = series
+        return self.adjustment_factors[symbol]
+
+    def _portfolio_panel(self, symbol, dates):
+        raw = self._bars(symbol, dates, "")
+        adjusted = self._bars(symbol, dates, "hfq")
+        panel = corporate_actions.adjusted_prices(symbol, raw, adjusted, self._factors(symbol), True)
+        panel = panel.loc[:, [*FIELDS, "hfq_factor", *(["amount"] if "amount" in panel else [])]].copy()
+        panel["raw_open"] = raw.open
+        for col in ("limit_up", "limit_down", "no_price_limit", "suspended"):
+            if col in raw:
+                panel[col] = raw[col]
+        panel = panel.reindex(dates)
+        panel["source_row_missing"] = ~dates.isin(raw.index)
+        return panel
+
+    def _unadjusted_panel(self, symbol, dates):
+        frame = self._bars(symbol, dates, "")
+        return frame.reindex(dates)
+
+    def _adjusted_panel(self, symbol, dates):
         # Include pre-period quotes for the opening reference and ex-date audit.
         prior = self.days[self.days < dates[0]][-30:]
         span = prior.append(dates)
@@ -116,24 +184,16 @@ class Session:
             span = self.days[self.days <= dates[-1]]
             raw = self._bars(symbol, span, "")
         hfq = self._bars(symbol, span, "hfq")
-        if symbol not in self.corporate_data:
-            rows = self.fetch(BARS, {"symbol": symbol, "adjust": "hfq-factor"})
-            factors = pd.DataFrame(rows)
-            if factors.empty or not {"date", "hfq_factor"}.issubset(factors):
-                raise DataUnavailable(f"{symbol}: missing hfq-factor series")
-            factors.index = pd.to_datetime(factors.date).dt.normalize()
-            series = pd.to_numeric(factors.hfq_factor).sort_index()
-            if series.index.has_duplicates:
-                raise DataConflict(f"{symbol}: duplicate hfq factor date")
-            records = self.fetch("stock_dividend_cninfo", {"symbol": symbol[2:]})
-            self.corporate_data[symbol] = series, records
-        factors, records = self.corporate_data[symbol]
+        factors = self._factors(symbol)
+        if symbol not in self.dividend_records:
+            self.dividend_records[symbol] = self.fetch("stock_dividend_cninfo", {"symbol": symbol[2:]})
+        records = self.dividend_records[symbol]
         before = raw.close.loc[raw.index < dates[0]].dropna()
         audit_dates = span[span > before.index.max()] if not before.empty else dates
         events = corporate_actions.distributions(symbol, records, audit_dates[0], audit_dates[-1])
-        research, execution = corporate_actions.reconcile(symbol, audit_dates, raw, hfq, factors, events,
-                                                          self.task.kind == "portfolio")
-        return research.loc[dates], execution.loc[dates]
+        research, _ = corporate_actions.reconcile(symbol, audit_dates, raw, hfq, factors, events,
+                                                          False)
+        return research.loc[dates]
 
     def _bars(self, symbol, dates, adjustment):
         rows = self.fetch(BARS, {"symbol": symbol, "adjust": adjustment, "start_date": dates[0].strftime("%Y%m%d"),
@@ -172,17 +232,19 @@ class Session:
 
     def prediction_features(self, stage):
         if stage not in self.feature_panels:
-            from quant_bench.evaluation.alpha158 import factors
-            self.feature_panels[stage] = factors(self.history(stage))
+            self.feature_panels[stage] = self.task.feature_library.compute(self.history(stage))
         return self.feature_panels[stage]
 
     def query(self, symbol, start, end, columns):
-        if self.task.prediction_inputs == "alpha158":
-            raise CandidateError("use the supplied Alpha158 training table")
         start, end = query_bounds(self.task, symbol, start, end)
         if not columns or not set(columns) <= set(FIELDS):
             raise CandidateError("unknown or empty field selection")
-        frame = self.partition("train").loc[symbol].loc[str(start):str(end), columns]
+        if self.snapshot_store is not None and "train" not in self.partitions:
+            frame = self.snapshot_store.query_bars(
+                symbol, start, end, columns, research_price=self.task.research_price, market="cn"
+            )
+        else:
+            frame = self.partition("train").loc[symbol].loc[str(start):str(end), columns]
         handle = uuid.uuid4().hex
         self.handles[handle] = frame
         preview = frame.head(8).copy()

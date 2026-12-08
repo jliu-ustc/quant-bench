@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -15,17 +16,18 @@ from quant_bench.contracts import CandidateError, Task
 from quant_bench.data.policy import BARS, CALENDAR
 from quant_bench.data.session import Session
 from quant_bench.evaluation.factor import formula
-from quant_bench.evaluation.library_metrics import compare, nearest
+from quant_bench.evaluation.library_metrics import FactorStage, compare, nearest
 from quant_bench.factor_library import FactorLibrary, admission_decision, definition, quality, read
 from quant_bench.report import summarize_usage
 from quant_bench.runner import Run
-from test_benchmark import ROOT
+from test_benchmark import ROOT, public_tools
+from quant_bench.research.protocol import instructions
 
 SOURCE = "($open-$low)/$open"
 
 
 def task():
-    return Task.load(ROOT/"tasks/factor/cn_001_library_smoke.yaml")
+    return Task.load(ROOT/"tests/tasks/factor/cn_001_library_smoke.yaml")
 
 
 class SignalSkill:
@@ -42,7 +44,7 @@ class SignalSkill:
             if reverse_after:
                 ret[self.days >= reverse_after] *= -1
             close = 20 * np.cumprod(1 + ret)
-            opening = close * (1 + rng.uniform(-.004, .004, n))
+            opening = np.r_[close[0], close[:-1]]  # T+1 open equals T close in this perfect-signal fixture.
             self.rows[symbol] = pd.DataFrame({"date": self.days.strftime("%Y-%m-%d"), "open": opening,
                 "close": close, "low": opening*(1-wick), "high": opening*(1+rng.uniform(.01,.1,n)),
                 "volume": rng.integers(200, 9999, n)}, index=self.days)
@@ -73,12 +75,77 @@ class LibraryTests(unittest.TestCase):
         self.addCleanup(run.close)
         return run
 
+    def test_shared_store_reserves_names_across_result_roots(self):
+        for batch in (None, "shared"):
+            store = FactorLibrary(self.root / (batch or "automatic"))
+            start = int(time.time())
+            with self.subTest(batch=batch), patch("quant_bench.report.time", wraps=time) as clock:
+                clock.time.side_effect = [start, start, start, start + 1]
+                first, first_batch = store.start_run(self.task, self.root / "a" / store.root.name, None, batch, None)
+                self.addCleanup(first_batch.close)
+                second, second_batch = store.start_run(self.task, self.root / "b" / store.root.name, None, batch, None)
+                self.addCleanup(second_batch.close)
+                self.assertNotEqual(first.path.name, second.path.name)
+                self.assertEqual(read(first_batch.slot / "run.json")["path"], str(first.path))
+                self.assertEqual(read(second_batch.slot / "run.json")["path"], str(second.path))
+                clock.sleep.assert_called_once_with(1)
+
+    def test_absent_snapshot_skips_library_even_with_admission_and_store(self):
+        config = self.task.model_dump(mode="json", exclude={"factor_library_path"})
+        path = self.root / "task.yaml"
+        for fields in ({}, {"factor_library_path": None}):
+            path.write_text(json.dumps({**config, **fields}))
+            current = Task.load(path)
+            self.assertNotIn("list_reference_factors", public_tools(current))
+            self.assertNotIn("list_reference_factors", instructions(current))
+            with patch("quant_bench.runner.FactorLibrary", side_effect=AssertionError("opened store")):
+                run = Run(current, self.skill, self.root / "runs", library_dir=self.lib.root)
+                self.addCleanup(run.close)
+                self.assertNotIn("library_similarity", run.dispatch("trial", {"source": SOURCE}, "trial")["metrics"])
+                run.dispatch("submit_final", {"source": SOURCE}, "submit")
+                result = run.finish("completed")
+            self.assertEqual(result["status"], "scored")
+            self.assertNotIn("library_version", result)
+            self.assertFalse((run.report.path / "factor-screening.json").exists())
+            self.assertFalse(self.lib.root.exists())
+
+    def test_explicit_custom_snapshot_pinned_and_readonly_without_admission(self):
+        path = self.root / "custom.json"
+        doc = {"schema_version": 1, "selected_through": "2023-06-30",
+               "factors": [{"name": "wick", "source": SOURCE}, {"id": "r2", "name": "fit", "source": "Rsquare($close, 5)"}]}
+        path.write_text(json.dumps(doc))
+        current = Task.model_validate(dict(self.task.model_dump(), admission=None, factor_library_path=path))
+        run = Run(current, self.skill, self.root / "runs", library_dir=self.lib.root)
+        self.addCleanup(run.close)
+        path.unlink()
+        self.assertIn("list_reference_factors", public_tools(current))
+        self.assertEqual(["wick", "r2"], [f["id"] for f in run.dispatch("list_reference_factors", {}, "list")["factors"]])
+        run.dispatch("submit_final", {"source": SOURCE}, "submit")
+        result = run.finish("completed")
+        self.assertAlmostEqual(result["metrics"]["library_similarity"]["nearest"]["correlation"], 1)
+        self.assertNotIn("publication", result)
+        self.assertFalse(self.lib.root.exists())
+
+    def test_publish_uses_archived_input_when_external_snapshot_is_removed(self):
+        path = self.root / "external.json"
+        path.write_text(json.dumps({"schema_version": 1, "selected_through": "2023-01-01",
+                                  "factors": [{"name": "volume", "source": "$volume"}]}))
+        current = Task.model_validate(dict(self.task.model_dump(), factor_library_path=path))
+        run = self.start("external", current)
+        run.dispatch("submit_final", {"source": SOURCE}, "submit")
+        run.finish("completed")
+        path.unlink()
+        decision = self.lib.publish("external", self.skill)
+        self.assertEqual(decision["base"], current.reference_library.digest)
+        self.assertEqual(decision["decisions"][run.report.path.name]["status"], "added")
+
     def test_perfect_synthetic_signal_through_scoring_and_publication(self):
         run = self.start("perfect")
         trial = run.dispatch("trial", {"source": SOURCE}, "trial")
         run.dispatch("submit_final", {"candidate": trial["candidate"]}, "freeze")
         result = run.finish("completed")
-        self.assertEqual(result["evaluator"], "factor-library-1.1-hfq")
+        self.assertEqual(result["evaluator"], "factor-library-2-hfq")
+        self.assertEqual(result["factor_library_rules"], {"min_valid_days": 50})
         screening = read(run.report.path / result["factor_screening"])
         decision = self.lib.publish("perfect", self.skill)["decisions"][run.report.path.name]
         self.assertEqual(decision["status"], "added")
@@ -91,6 +158,20 @@ class LibraryTests(unittest.TestCase):
             self.assertLessEqual(metrics["rank_ic_daily_std"], 1e-10)
             self.assertEqual((metrics["icir"], metrics["rank_icir"]), (0, 0))
 
+    def test_partial_coverage_follows_pinned_evaluator(self):
+        stage = FactorStage(self.task, Session(self.task, self.skill, lambda *args, **kw: None), "validation")
+        values = stage.target.copy()
+        values.iloc[0, 0] = np.nan
+        current = stage.score(values, [], evaluator=self.task.evaluator_version)
+        self.assertEqual(current["eligibility"], "eligible")
+        self.assertAlmostEqual(current["rank_ic"], 1)
+        self.assertEqual(current["pairs"] + 1, current["eligible_pairs"])
+        for version, lost_days in (("factor-library-1.1-hfq", 1), ("factor-library-1.2-hfq", 0)):
+            archived = stage.score(values, [], evaluator=version)
+            self.assertEqual(archived["reasons"], ["missing_scores"])
+            self.assertIsNone(archived["rank_ic"])
+            self.assertEqual(archived["valid_days"], current["valid_days"] - lost_days)
+
     def test_old_batch_publication_and_separate_score_groups(self):
         run = self.start("old")
         run.dispatch("submit_final", {"source": SOURCE}, "freeze")
@@ -99,6 +180,7 @@ class LibraryTests(unittest.TestCase):
         batch_path = self.lib.root / "batches/old/batch.json"
         batch = read(batch_path)
         batch["contract"]["evaluator"] = "factor-library-1-hfq"
+        del batch["contract"]["factor_library_rules"], batch["task"]["factor_library_rules"]
         batch_path.write_text(json.dumps(batch))
         with self.assertRaisesRegex(ValueError, "mismatch"):
             self.start("old")
@@ -114,6 +196,59 @@ class LibraryTests(unittest.TestCase):
         for version, expected in [(result["evaluator"], 0), ("factor-library-1-hfq", old_evidence["admission"]["icir"])]:
             group = groups[version]["by_library_version"][result["library_version"]]
             self.assertEqual(group["metrics"]["icir"], {"runs": 1, "mean": expected})
+
+    def test_quarterly_defaults_and_rule_boundaries(self):
+        task_data = self.task.model_dump(mode="json")
+        self.assertEqual([task_data[p] for p in self.task.periods], [
+            ["2023-07-01", "2023-12-31"], ["2024-01-01", "2024-03-31"],
+            ["2024-04-01", "2024-06-30"], ["2024-07-01", "2024-09-30"]])
+        self.assertEqual(task_data.pop("factor_library_rules"), {"min_valid_days": 50})
+        self.assertEqual(Task.model_validate(task_data).factor_library_rules.min_valid_days, 60)
+        for invalid in (0, -1, True, 2.5, "50"):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                Task.model_validate(dict(task_data, factor_library_rules={"min_valid_days": invalid}))
+        with self.assertRaisesRegex(ValueError, "requires"):
+            Task.model_validate(dict(task_data, kind="prediction", admission=None, factor_library_path=None, factor_library_scope=None,
+                                     factor_library_rules={"min_valid_days": 50}))
+
+        data = pd.DataFrame(np.tile([1., 2., 3., 4., 5.], (52, 1)))
+        available = data.notna()
+        # The 52 overlaps clear 50 but not 60. Only 50 have return labels for an upgrade.
+        truth = data.copy()
+        truth.iloc[:2] = np.nan
+        self.assertEqual(compare(data, data, available, truth)["status"], "insufficient_overlap")
+        self.assertEqual(compare(data, data, available, truth, min_valid_days=50)["paired_days"], 50)
+        self.assertAlmostEqual(compare(data, data, available, truth, min_valid_days=50)["candidate_rank_ic"], 1)
+        self.assertIsNone(compare(data, data, available, truth, min_valid_days=51)["candidate_rank_ic"])
+        sparse = data.copy()
+        sparse.iloc[:6] = np.nan
+        self.assertEqual(compare(data, sparse, available, truth, min_valid_days=40)["status"], "insufficient_overlap")
+
+    def test_batch_pins_rules_for_join_and_publish(self):
+        # 50 passes this synthetic quarter, 80 cannot. Both runs otherwise use identical data.
+        for minimum, expected in [(80, "rejected"), (50, "added")]:
+            with self.subTest(minimum=minimum):
+                rules = {"min_valid_days": minimum}
+                custom = Task.model_validate(dict(self.task.model_dump(), factor_library_rules=rules))
+                batch = f"batch-{minimum}"
+                run = self.start(batch, custom)
+                if minimum == 80:
+                    with self.assertRaisesRegex(ValueError, "mismatch"):
+                        self.start(batch, self.task)
+                self.assertEqual(read(self.lib.root/"batches"/batch/"batch.json")["contract"]["factor_library_rules"], rules)
+                feedback = run.dispatch("trial", {"source": SOURCE}, "trial")["metrics"]
+                expected_similarity = "ok" if minimum == 50 else "indeterminate"
+                self.assertEqual(feedback["library_similarity"]["status"], expected_similarity)
+                run.dispatch("submit_final", {"source": SOURCE}, "freeze")
+                run.finish("completed")
+                receipt = self.lib.publish(batch, self.skill)
+                self.assertEqual(receipt["factor_library_rules"], rules)
+                decision = receipt["decisions"][run.report.path.name]
+                self.assertEqual(decision["status"], expected)
+                if minimum == 80:
+                    self.assertEqual(decision["reason"], "quality_gate")
+                else:
+                    self.assertEqual(self.lib.snapshot(receipt["version"])["factor_library_rules"], rules)
 
     def test_similarity_and_pairwise_upgrade(self):
         data = pd.DataFrame(np.tile([1., 1., 4., 2., 5., 3.], (100,1)))
@@ -147,14 +282,15 @@ class LibraryTests(unittest.TestCase):
     def test_independent_windows_and_continuous_history(self):
         with self.assertRaises(ValueError):
             Task.model_validate(dict(self.task.model_dump(), admission=self.task.test))
-        gaps = Task.model_validate(dict(self.task.model_dump(), admission=["2024-03-04","2024-05-31"]))
+        gaps = Task.model_validate(dict(self.task.model_dump(), validation=["2024-01-01","2024-02-23"],
+                                        admission=["2024-03-04","2024-05-31"]))
         session = Session(gaps, self.skill, lambda *a, **kw: None)
         for stage, date, previous in [("admission","2024-03-04","2024-03-01"),("test","2024-07-01","2024-06-28")]:
             panel = session.history(stage)
             ref = formula("Ref($close,1)",panel)
             self.assertAlmostEqual(ref.loc[date].iloc[0], panel.close.unstack("symbol").loc[previous].iloc[0], places=5)
         original = self.start("original")
-        changed = self.start("changed", skill=SignalSkill("2024-01-01"))
+        changed = self.start("changed", skill=SignalSkill(str(self.task.admission[0])))
         self.assertEqual(original.dispatch("trial",{"source":SOURCE},"trial"),changed.dispatch("trial",{"source":SOURCE},"trial"))
         self.assertNotIn("admission", self.task.public_config())
         self.assertNotIn("test", self.task.public_config())
@@ -199,8 +335,11 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual((base,first),(other_base,second))
         self.assertGreater(scores[SOURCE],.99)
         self.assertLess(reversed_scores[SOURCE],-.99)
-        with self.assertRaisesRegex(ValueError,"cutoff"):
-            self.start("future",version=first)
+        with self.assertRaisesRegex(ValueError, "match"):
+            self.start("future", version=first)
+        selected = self.lib.root / self.lib._catalog()["snapshots"]["smoke-hfq"][first]
+        with self.assertRaisesRegex(ValueError, "cutoff"):
+            Task.model_validate(dict(self.task.model_dump(), factor_library_path=selected))
         old = self.start("old",version=base)
         self.assertEqual(old.library.version,base)
         old.close()
@@ -208,6 +347,8 @@ class LibraryTests(unittest.TestCase):
             self.lib.publish("old",self.skill)
         later = Task.model_validate(dict(self.task.model_dump(), train=["2023-01-01","2024-06-30"],
             validation=["2024-07-01","2024-12-31"],admission=["2025-01-01","2025-06-30"],test=["2025-07-01","2025-12-31"]))
+        self.assertEqual(later.reference_library.digest, base)
+        later = Task.model_validate(dict(later.model_dump(), factor_library_path=selected))
         fresh = self.start("next",task=later)
         self.assertEqual(fresh.library.version,first)
         ids = [f["id"] for f in fresh.dispatch("list_reference_factors",{},"list")["factors"]]
@@ -228,6 +369,8 @@ class LibraryTests(unittest.TestCase):
         v1 = self.lib.publish("weak", self.skill)["version"]
         later = Task.model_validate(dict(self.task.model_dump(), train=["2023-01-01","2024-06-30"],
             validation=["2024-07-01","2024-12-31"],admission=["2025-01-01","2025-06-30"],test=["2025-07-01","2025-12-31"]))
+        selected = self.lib.root / self.lib._catalog()["snapshots"]["smoke-hfq"][v1]
+        later = Task.model_validate(dict(later.model_dump(), factor_library_path=selected))
         strong = self.start("strong", task=later)
         trial = strong.dispatch("trial", {"source":SOURCE}, "trial")
         strong.dispatch("submit_final", {"candidate":trial["candidate"]}, "freeze")
@@ -263,7 +406,7 @@ class LibraryTests(unittest.TestCase):
                 cli.main()
             return json.loads(out.getvalue())
         with patch.object(cli, "OnlineSkill", return_value=self.skill):
-            pub = cli_json("library", "publish", "--batch", "cli", "--library-dir", str(self.lib.root))
+            pub = cli_json("library", "publish", "--batch", "cli", "--library-dir", str(self.lib.root), "--online")
         self.assertEqual(pub["decisions"][run.report.path.name]["status"],"added")
         self.assertEqual(cli_json("show", str(run.report.path))["admission_decision"]["status"],"added")
 

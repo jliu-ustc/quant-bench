@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 name = "quant-bench"
 version = "0.1.0"
 requires-python = ">=3.11.5"
-dependencies = ["pyqlib==0.9.7", "aktools==0.1.12", "requests", "rich>=13", "urllib3>=2,<3", "beautifulsoup4", "pypdf>=5", "openreview-py>=2.9.4,<3", "mcp>=2.3,<3", "pandas>=2.1", "numpy", "scipy","pyyaml","pydantic>=2.7"]
+dependencies = ["pyqlib==0.9.7", "baostock==0.9.4", "aktools==0.1.12", "requests", "rich>=13", "urllib3>=2,<3", "beautifulsoup4", "lxml", "pypdf>=5", "openreview-py>=2.9.4,<3", "anyio>=4,<5", "mcp>=2.3,<3", "pandas>=2.1", "pyarrow>=15", "numpy", "scipy","pyyaml","pydantic>=2.7"]
 [project.scripts]
 quant-bench = "quant_bench.cli:main"
 [tool.setuptools.packages.find]
@@ -14,8 +14,15 @@ where = ["src"]
 "quant_bench" = ["factor_seeds.json"]
 "quant_bench.agent" = ["*.ts", "*.mjs", "skills/*/SKILL.md"]
 "quant_bench.research" = ["Dockerfile"]
+"quant_bench.harbor" = ["test.sh"]
 
+"quant_bench.data.builder" = ["index_changes.json"]
 "quant_bench.data.papers" = ["LICENSE"]
 
 [tool.setuptools.data-files]
-"share/quant-bench/tasks/factor" = ["tasks/factor/cn_001_library_smoke.yaml"]
+"share/quant-bench/tasks/factor" = ["tasks/factor/*.yaml"]
+"share/quant-bench/tasks/portfolio" = ["tasks/portfolio/*.yaml"]
+
+"share/quant-bench/factor-library/research" = ["factor-library/research/seed_5488f5244c3442f65b01e871ae11361c12fa3c85f129f94a2eea02e8f24ca28a.json"]
+"share/quant-bench/factor-library" = ["factor-library/alpha158.json"]
+"share/quant-bench/tasks/prediction" = ["tasks/prediction/*.yaml"]

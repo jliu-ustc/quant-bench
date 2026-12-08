@@ -1,6 +1,8 @@
 import hashlib
 import json
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -17,7 +19,7 @@ from quant_bench.evaluation import evaluate
 from quant_bench.evaluation.execution import Worker
 from quant_bench.evaluation.factor import formula
 from quant_bench.evaluation.metrics import rank_metrics, performance
-from quant_bench.report import summarize_usage
+from quant_bench.report import Report, summarize_usage
 from quant_bench.runner import Run
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -48,10 +50,22 @@ class TestSkill:
 
 
 def sample(kind):
-    return Task.load(ROOT/f"tasks/{kind}/cn_001.yaml")
+    return Task.load(ROOT/f"tests/tasks/{kind}/cn_001.yaml")
 
 
 class BenchmarkTests(unittest.TestCase):
+    def test_public_tasks_load_with_distinct_ids(self):
+        ids = set()
+        for kind in ("factor", "portfolio", "prediction"):
+            files = sorted((ROOT/"tasks"/kind).glob("*.yaml"))
+            self.assertTrue(files, kind)
+            for path in files:
+                with self.subTest(path=path.name):
+                    task = Task.load(path)
+                    self.assertEqual(task.kind, kind)
+                    self.assertNotIn(task.id, ids)
+                    ids.add(task.id)
+
     def test_public_price_and_submission_instructions(self):
         for kind in ("factor", "portfolio", "prediction"):
             task = sample(kind)
@@ -69,24 +83,42 @@ class BenchmarkTests(unittest.TestCase):
         self.assertIn("zero validation trials", instructions(raw))
 
     def test_mcp_tools_match_prediction_inputs_and_research_sources(self):
-        task = Task.load(ROOT / "tasks/prediction/alpha158_cn_001.yaml")
-        self.assertEqual(set(public_tools(task)), {"trial", "submit_final", "run_python"})
-        task = Task.load(ROOT / "tasks/prediction/alpha158_cn_001_research.yaml")
-        self.assertEqual(set(public_tools(task)), {"trial", "submit_final", "run_python", "read_research", "search_research"})
+        market = {"search_interfaces", "describe_interface", "get_data", "compute_result", "aggregate_result"}
+        expected = market | {"trial", "submit_final", "run_python"}
+        task = Task.load(ROOT / "tests/tasks/prediction/alpha158_cn_001.yaml")
+        self.assertEqual(set(public_tools(task)), expected)
+        task = Task.load(ROOT / "tests/tasks/prediction/alpha158_cn_001_research.yaml")
+        self.assertEqual(set(public_tools(task)), expected | {"read_research", "search_research"})
         self.assertIn("/data/train/alpha158.csv", instructions(task))
-        self.assertNotIn("get_data", instructions(task))
+        self.assertIn("get_data", instructions(task))
 
     def test_run_names_and_mixed_history(self):
         with tempfile.TemporaryDirectory() as root:
-            legacy = Path(root) / ("f" * 32)
-            legacy.mkdir()
-            (legacy / "result.json").write_text('{"status":"no_submission"}')
+            for name in ("f" * 32, "prediction_" + "a" * 32):
+                legacy = Path(root) / name
+                legacy.mkdir()
+                (legacy / "result.json").write_text('{"status":"no_submission"}')
             for kind in ("factor", "prediction", "portfolio"):
                 run = Run(sample(kind), TestSkill(), root)
-                self.assertRegex(run.report.path.name, rf"^{kind}_[0-9a-f]{{32}}$")
+                self.assertRegex(run.report.path.name, rf"^{kind}_[0-9]{{8}}_[0-9]{{6}}$")
                 run.finish("no_submission")
-            self.assertEqual(summarize_usage(Path(root))["runs_with_result"], 4)
+            self.assertEqual(summarize_usage(Path(root))["runs_with_result"], 5)
             self.assertTrue(legacy.is_dir())
+
+    def test_concurrent_run_names_are_unique_without_suffixes(self):
+        task = sample("factor")
+        gate = Barrier(3)
+        with tempfile.TemporaryDirectory() as root:
+            def reserve(_):
+                gate.wait()
+                return Report(root, task).path
+
+            with ThreadPoolExecutor(3) as pool:
+                paths = list(pool.map(reserve, range(3)))
+            self.assertEqual(len(set(paths)), 3)
+            for path in paths:
+                self.assertRegex(path.name, r"^factor_[0-9]{8}_[0-9]{6}$")
+                self.assertTrue((path / "task.json").is_file())
 
     def test_budget_freeze_and_retry(self):
         with tempfile.TemporaryDirectory() as root:
@@ -117,9 +149,9 @@ class BenchmarkTests(unittest.TestCase):
                         row["volume"] += task.universe.index(args["symbol"])
                 return rows
 
-        self.assertEqual(task.evaluator_version, "factor-coverage-2.1-hfq")
+        self.assertEqual(task.evaluator_version, "factor-coverage-3-hfq")
         self.assertEqual(task.model_copy(update={"adjustment": "none"}).evaluator_version,
-                         "factor-coverage-2.1-raw")
+                         "factor-coverage-3-raw")
         for direct in (False, True):
             with self.subTest(direct=direct), tempfile.TemporaryDirectory() as tmp:
                 run = Run(task, VolumeSkill(), tmp)
@@ -198,7 +230,7 @@ class BenchmarkTests(unittest.TestCase):
         for mode, expected in [("offline", "data_unavailable"), ("recovered", "no_submission"),
                                ("optional", "no_submission"), ("no_attempt", "no_submission")]:
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as root:
-                task = Task.load(ROOT / 'tasks/factor/cn_001_research.yaml')
+                task = Task.load(ROOT / 'tests/tasks/factor/cn_001_research.yaml')
                 run = Run(task, TestSkill(), root)
                 if mode in ("offline", "recovered"):
                     with patch.object(run.session.skill, 'fetch', side_effect=DataUnavailable('calendar offline')):
@@ -275,8 +307,7 @@ class BenchmarkTests(unittest.TestCase):
 
         with patch.object(skill, "fetch", side_effect=quotes):
             session = Session(task, skill, lambda *a, **kw: None)
-            session.partition("validation")
-            panel = session.execution_panels["validation"]
+            panel = session.partition("validation")
         self.assertTrue(pd.isna(panel.loc[task.universe[0]].iloc[0].open))
         self.assertTrue(panel.loc[task.universe[-1], "open"].isna().all())
 

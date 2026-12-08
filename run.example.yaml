@@ -1,10 +1,20 @@
 # Copy to run.yaml. Relative YAML paths start at this file's directory.
 harness: dataelf
-task: tasks/factor/cn_001_library_smoke.yaml
+task: tasks/factor/cn_next_day_rank_001.yaml
 runs_dir: runs
-library_dir: factor-library
+library_dir: factor-library  # Writable batch and publication store. Task YAML selects the input snapshot.
 factor_batch: null
 research_image: quant-bench-research:1
+data_mode: snapshot
+snapshot_dir: ../quant-bench-data/snapshots/v2.0-cn-full
+# Each path is independent. Set a path to null or omit it to disable that type.
+research:
+  papers: null         # ../quant-bench-data/research/papers/v1.0.sqlite
+  news: null           # ../quant-bench-data/research/news/v1.0.sqlite
+  announcements: null  # ../quant-bench-data/research/announcements/v1.0.sqlite
+  reports: null        # ../quant-bench-data/research/reports/v1.0.sqlite
+  code: null           # ../quant-bench-data/research/code/v1.0.sqlite
+verify_snapshot: true
 
 harnesses:
   dataelf: &pi_model
@@ -20,6 +30,7 @@ harnesses:
     base_url: null            # Official service by default. Custom gateways need the Messages API.
 
 runtime:
+  market_data_concurrency: 8  # Maximum in-flight market reads across two processes per run.
   dataelf_bin: dataelf
   pi_bin: pi
   dsh_bin: dsh

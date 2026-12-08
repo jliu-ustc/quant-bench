@@ -67,7 +67,7 @@ class LauncherTests(unittest.TestCase):
 
     def test_default_explicit_and_legacy_task(self):
         from quant_bench import cli
-        old = ROOT/"tasks/portfolio/cn_001.yaml"
+        old = ROOT/"tests/tasks/portfolio/cn_001.yaml"
         for args, env, name, task in [([], "", "dataelf", None), ([], "pi", "pi", None),
                                        (["dataelf"], "pi", "dataelf", None),
                                        ([str(old)], "pi", "pi", old),
@@ -78,7 +78,7 @@ class LauncherTests(unittest.TestCase):
                 cli.main()
                 parsed = invoke.call_args.args[0]
                 self.assertEqual(parsed.agent, name)
-                self.assertEqual(parsed.task, task or ROOT/"tasks/factor/cn_001_library_smoke.yaml")
+                self.assertEqual(parsed.task, task or ROOT/"tasks/factor/cn_next_day_rank_001.yaml")
 
     def test_configured_task_yields_to_explicit_and_legacy_paths(self):
         from quant_bench import cli
@@ -95,7 +95,7 @@ class LauncherTests(unittest.TestCase):
 @unittest.skipUnless(os.environ.get("QUANT_BENCH_HARNESS_TESTS") == "1", "requires the selected native harnesses")
 class NativeHarnessTests(unittest.TestCase):
     def test_same_tools_validation_freeze_and_hidden_scores(self):
-        task = Task.load(ROOT/"tasks/factor/cn_001_library_smoke.yaml")
+        task = Task.load(ROOT/"tests/tasks/factor/cn_001_library_smoke.yaml")
         library = Path(self.enterContext(tempfile.TemporaryDirectory(dir="/dev/shm")))
         expected = set(public_tools(task))
         baseline = None
@@ -185,18 +185,20 @@ class NativeHarnessTests(unittest.TestCase):
                 f"    sys.path.insert(0, {str(ROOT/'tests')!r})\n"
                 "    from test_factor_library import SignalSkill\n"
                 "    from quant_bench import cli\n"
-                "    cli.OnlineSkill = lambda **kwargs: SignalSkill()\n")
+                "    from contextlib import nullcontext\n"
+                "    cli.MarketDataPool = lambda **kwargs: nullcontext(SignalSkill())\n")
             env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(fixtures), env.get("PYTHONPATH")]))
             binary = Path(sys.executable).with_name("quant-bench")
             env["QUANT_BENCH_BIN"] = str(binary)
-            launcher = [str(binary), "run"]
+            smoke_task = str(ROOT/"tests/tasks/factor/cn_001_library_smoke.yaml")
+            launcher = [str(binary), "run", "--task", smoke_task]
             if direct:
                 for variable in ("DATAELF_PI_MODEL", "QUANT_BENCH_PI_MODEL", "DEEPSEEK_API_KEY",
                                  "DEEPSEEK_BASE_URL", "QUANT_BENCH_DSH_MODEL", "QUANT_BENCH_MODEL"):
                     env.pop(variable, None)
                 model = "deepseek-v4-flash" if name == "deepseekharness" else "bench/bench-smoke"
                 endpoint = url if name == "deepseekharness" else url + "/v1"
-                cfg = {"harness": name, "task": str(ROOT/"tasks/factor/cn_001_library_smoke.yaml"),
+                cfg = {"harness": name, "task": smoke_task,
                        "runs_dir": str(root/"runs"), "harnesses": {name: {
                            "model": model, "base_url": endpoint, "api_key": "test-credential-748"}}}
                 if name != "deepseekharness":
@@ -206,7 +208,7 @@ class NativeHarnessTests(unittest.TestCase):
                 config.write_text(yaml.safe_dump(cfg))
                 launcher = [str(ROOT/"run.sh"), "--config", str(config)]
             try:
-                proc = subprocess.run([*launcher,name,"--runs-dir",str(root/"runs"),
+                proc = subprocess.run([*launcher,name,"--online","--runs-dir",str(root/"runs"),
                                        "--library-dir",str(library),"--factor-batch","harness-smoke"], cwd=ROOT,
                                       env=env, capture_output=True, text=True, timeout=165)
             finally:

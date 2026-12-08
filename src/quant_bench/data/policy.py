@@ -6,6 +6,9 @@ from quant_bench.contracts import CandidateError
 BarField = Literal["open", "high", "low", "close", "volume"]
 FIELDS = get_args(BarField)
 BARS = "stock_zh_a_hist_sina"
+TENCENT_BARS = "stock_zh_a_hist_tx"
+BAOSTOCK_HFQ = "baostock_hfq"
+HFQ_SOURCE_OVERRIDES = {"sh689009": BAOSTOCK_HFQ}
 CALENDAR = "calendar_trade_date_hist_sina"
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 

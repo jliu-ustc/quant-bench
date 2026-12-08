@@ -1,11 +1,21 @@
 import math
 import numpy as np
 import pandas as pd
-from quant_bench.contracts import CandidateError, FACTOR_IR_STD_ATOL, FACTOR_PAIR_PERCENT, FACTOR_VALID_DAY_PERCENT
+from quant_bench.contracts import CandidateError, FACTOR_IR_STD_ATOL, FACTOR_VALID_DAY_PERCENT
+
+
+def open_to_open_returns(panel, bounds=None):
+    """Decision at close T, entry at open T+1, exit at open T+2 within one partition."""
+    opens = panel.open.unstack("symbol").sort_index()
+    if bounds is not None:
+        opens = opens.loc[str(bounds[0]):str(bounds[1])]
+    opens = opens.where(np.isfinite(opens) & (opens > 0))
+    available = np.isfinite(panel.close.unstack("symbol").reindex_like(opens))
+    return (opens.shift(-2) / opens.shift(-1) - 1).where(available).iloc[:-2]
 
 
 def next_close_returns(prices):
-    """Prices are a date-by-symbol matrix restricted to one label period."""
+    """Replay the close-to-close label of archived factor-library batches."""
     return prices.shift(-1) / prices - 1
 
 
@@ -97,7 +107,7 @@ def _daily_turnover(scores: pd.DataFrame) -> pd.Series:
     return pd.Series(turnovers, dtype=float)
 
 
-def factor_metrics(scores, labels, *, legacy_ir=False):
+def factor_metrics(scores, labels, *, legacy_ir=False, complete_days_only=False, require_all_scores=False):
     labels = labels.where(np.isfinite(labels))
     scores = scores.reindex_like(labels).replace([np.inf, -np.inf], np.nan)
     required = labels.notna()
@@ -107,14 +117,14 @@ def factor_metrics(scores, labels, *, legacy_ir=False):
     market_days = labels.nunique(axis=1) >= 2
     eligible_days = int(market_days.sum())
 
-    # Rank complete cross-sections only, even for diagnostics.
-    ranked = scores.where(required)
-    complete = ~(required & ~answered).any(axis=1)
-    days = market_days & complete & (ranked.nunique(axis=1) >= 2)
+    # Both rankings must use the same stocks, including when scores are missing.
+    days = (scores.where(answered).nunique(axis=1) >= 2) & (labels.where(answered).nunique(axis=1) >= 2)
+    if complete_days_only:  # Replay batches created under the previous coverage rule.
+        days &= ~(required & ~answered).any(axis=1)
     ic, rank_ic = {}, {}
     for day in labels.index[days]:
-        x = ranked.loc[day, required.loc[day]]
-        y = labels.loc[day, required.loc[day]]
+        x = scores.loc[day, answered.loc[day]]
+        y = labels.loc[day, answered.loc[day]]
         ic[day] = x.corr(y)
         rank_ic[day] = x.rank().corr(y.rank())
     valid_days = len(rank_ic)
@@ -124,7 +134,7 @@ def factor_metrics(scores, labels, *, legacy_ir=False):
         eligibility = "not_evaluable"
         reasons.append("no_eligible_days")
     else:
-        if 100 * pairs < FACTOR_PAIR_PERCENT * eligible_pairs:
+        if (require_all_scores or complete_days_only) and pairs < eligible_pairs:  # Archived batches only.
             reasons.append("missing_scores")
         if 100 * valid_days < FACTOR_VALID_DAY_PERCENT * eligible_days:
             reasons.append("insufficient_valid_days")

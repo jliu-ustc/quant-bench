@@ -73,56 +73,32 @@ class PriceTests(unittest.TestCase):
         self.assertEqual(tuple(raw.loc[self.ex, ["limit_up", "limit_down", "no_price_limit"]]), (12., 8., True))
 
 
-class PortfolioDividendTests(unittest.TestCase):
-    def setUp(self):
-        self.dates = pd.bdate_range("2024-07-01", periods=10, name="date")
-        self.record, self.ex = self.dates[-4:-2]
-        prices = pd.DataFrame({"close": 10., "open": 10., "volume": 1000,
-                               "reference": 10., "distributions": [()] * len(self.dates)}, index=self.dates)
-        self.panel = pd.concat({"sh600036": prices.copy(), "sh600000": prices.copy()}, names=["symbol", "date"])
-        self.panel.loc[("sh600036", slice(self.ex, None)), ["open", "close", "reference"]] = 9.
-        self.event = Distribution(self.record, Decimal("1"), Decimal(0))
-        self.panel.at[("sh600036", self.ex), "distributions"] = (self.event,)
-        self.signals = pd.DataFrame(20., columns=["sh600036", "sh600000"], index=self.dates)
-        self.rules = Trading(initial_cash=1000, max_weight=1, max_turnover=2, buy_fee=0, sell_fee=0)
-        self.period = (self.dates[-5], self.dates[-1])
-
-    def test_rebalance_sizes_with_dividend_and_uses_hfq_history(self):
-        source = f"""def weights(s):
- if s['date'] < '{self.record.date()}': return {{'sh600036': 1}}
- if s['date'] == '{self.record.date()}': return {{'sh600036': .45, 'sh600000': .3}}
- assert abs(s['cash'] - 250) < 1e-8
- assert abs(s['weights']['sh600036'] - .45) < 1e-8
- assert abs(s['weights']['sh600000'] - .3) < 1e-8
- assert s['history']['sh600036'][-1] == 0 and s['predictions']['sh600036'] == 0
- return {{'sh600036': .45, 'sh600000': .3}}
-"""
-        result = score(source, self.panel, self.period, self.rules, signal_close=self.signals)
-        self.assertAlmostEqual(result["arr"], 0)
-        self.assertAlmostEqual(result["mean_turnover"], (1 + .45 + .30) / 4)
-
-    def test_record_date_entitlement_survives_sale_before_ex_date(self):
-        earlier = self.dates[-5]
-        self.panel.at[("sh600036", self.ex), "distributions"] = (Distribution(earlier, Decimal("1"), Decimal(0)),)
-        source = f"""def weights(s):
- if s['date'] < '{earlier.date()}': return {{'sh600036': 1}}
- if s['date'] == '{self.ex.date()}': assert abs(s['cash'] - 1100) < 1e-8
- return {{}}
-"""
-        score(source, self.panel, (self.dates[-6], self.dates[-1]), self.rules, signal_close=self.signals)
-
-    def test_stock_distributions_report_specific_capability(self):
-        event = Distribution(self.record, Decimal(0), Decimal(".1"))
-        self.panel.at[("sh600036", self.ex), "distributions"] = (event,)
-        with self.assertRaisesRegex(MissingCapability, "sh600036 .*unsupported stock distribution"):
-            score("def weights(s): return {'sh600036': 1}", self.panel, self.period, self.rules)
+class AdjustedPortfolioTests(unittest.TestCase):
+    def test_quartz_ex_date_and_directional_limit(self):
+        days = pd.bdate_range("2024-05-20", periods=3, name="date")
+        bars = pd.DataFrame({"open": [114.13, 115.01, 116.04], "close": [115.01, 116.42, 116.28],
+                             "raw_open": [69.98, 70.52, 43.67], "limit_up": [76.52, 77.57, 48.19],
+                             "limit_down": [62.60, 63.47, 39.43], "volume": 100}, index=days)
+        panel = pd.concat({"sh603688": bars}, names=["symbol", "date"])
+        rules = Trading(initial_cash=100, max_weight=1, max_turnover=2, buy_fee=0, sell_fee=0,
+                        price_limits="directional")
+        result = score("def weights(s): return {'sh603688': 1}", panel, (days[0], days[-1]), rules)
+        self.assertAlmostEqual(result["arr"], (116.28 / 115.01) ** 126 - 1)
+        self.assertAlmostEqual(result["mdd"], 1 - 116.28 / 116.42)
+        self.assertAlmostEqual(result["mean_turnover"], .5)
+        # Buying only on the ex-date earns only the intraday return.
+        late = "def weights(s): return {'sh603688': 1} if s['date']=='2024-05-21' else {}"
+        result = score(late, panel, (days[0], days[-1]), rules)
+        self.assertAlmostEqual(result["arr"], (116.28 / 116.04) ** 126 - 1)
+        panel.loc[("sh603688", days[-1]), "limit_up"] = 43.67
+        self.assertEqual(score(late, panel, (days[0], days[-1]), rules)["mean_turnover"], 0)
 
 
 class ScoreVersionTests(unittest.TestCase):
     def test_provider_limit_portfolio_versions(self):
-        task = Task.load(Path(__file__).resolve().parents[1] / "tasks/portfolio/cn_001.yaml")
-        self.assertEqual(task.evaluator_version, "portfolio-limits-1-hfq")
-        self.assertEqual(task.model_copy(update={"adjustment": "none"}).evaluator_version, "portfolio-limits-1-raw")
+        task = Task.load(Path(__file__).resolve().parents[1] / "tests/tasks/portfolio/cn_001.yaml")
+        self.assertEqual(task.evaluator_version, "portfolio-weights-1-hfq")
+        self.assertEqual(task.adjustment.execution, "hfq")
 
     def test_factor_summary_excludes_diagnostics_and_keeps_legacy(self):
         version = "factor-coverage-1-hfq"

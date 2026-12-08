@@ -50,6 +50,9 @@ def execute(run, options, skill_file):
     names = [tool.name for tool in tools]
     prompt = server.instructions
     env = child_env()
+    for secret_key in list(env):
+        if secret_key in {"QUANT_BENCH_SNAPSHOT_DIR", "QUANT_BENCH_DATA_MODE"} or secret_key.startswith("QB_SNAPSHOT_"):
+            env.pop(secret_key, None)
     # Transient native transcripts can contain market data. Keep them off disk.
     mounts = Path("/proc/mounts").read_text().splitlines()
     if not any(row.split()[1:3] == ["/dev/shm", "tmpfs"] for row in mounts):

@@ -48,12 +48,16 @@ def _expressions():
     return expressions
 
 
-def factors(panel):
+def factors(panel, *, names=None, need_vwap=True):
+    expressions = _expressions()
+    if names is not None:
+        expressions = {k: v for k, v in expressions.items() if k in names}
     frames = {}
     for symbol, rows in panel.groupby(level="symbol", sort=False):
         bars = rows.droplevel("symbol").copy()
-        bars["vwap"] = vwap(bars)
+        if need_vwap:
+            bars["vwap"] = vwap(bars)
         values = {name: expr.load(symbol, 0, len(bars) - 1, bars)
-                  for name, expr in _expressions().items()}
+                  for name, expr in expressions.items()}
         frames[symbol] = pd.DataFrame(values, index=bars.index)
     return pd.concat(frames, names=["symbol", "date"]).replace([np.inf, -np.inf], np.nan)

@@ -14,9 +14,9 @@ import tempfile
 import time
 import uuid
 
-from quant_bench.contracts import CandidateError
+from quant_bench.contracts import CandidateError, PYTHON_BUDGET_EXHAUSTED
 from quant_bench.data.policy import FIELDS
-from quant_bench.evaluation.metrics import next_close_returns
+from quant_bench.evaluation.metrics import open_to_open_returns
 
 IMAGE = "quant-bench-research:1"
 MAX_BUNDLE = 32 << 20
@@ -106,9 +106,18 @@ def extract_snapshot(raw, dest):
     entry = dest / "predict.py"
     if not entry.is_file():
         raise CandidateError("bundle needs predict.py")
+    for folder in dest.rglob("*"):
+        if folder.is_dir():
+            folder.chmod(0o755)
+    return bundle_digest(dest)
+
+
+def bundle_digest(dest):
     digest = hashlib.sha256()
     for item in sorted(dest.rglob("*")):
         name = item.relative_to(dest).as_posix()
+        if item.is_symlink() or not (item.is_dir() or item.is_file()):
+            raise CandidateError("invalid bundle entry")
         if item.is_dir():
             digest.update(json.dumps(["directory", name]).encode())
         else:
@@ -120,6 +129,7 @@ def extract_snapshot(raw, dest):
 class Research:
     def __init__(self, run):
         self.run = run
+        self.python_calls = 0
         self.name = None
         self.scope = None
         self.temp = None
@@ -148,13 +158,13 @@ class Research:
             return
         self.resolve_image()
         bars = self.run.session.partition("train")
-        if self.run.task.prediction_inputs == "alpha158":
+        if self.run.task.feature_library:
             panel = self.run.session.prediction_features("train").copy()
-            filename = "alpha158.csv"
+            filename = self.run.task.feature_library.filename
         else:
             panel = bars[list(FIELDS)].copy()
             filename = "bars.csv"
-        panel["y"] = next_close_returns(bars.close.unstack("symbol")).T.stack()
+        panel["y"] = open_to_open_returns(bars).T.stack()
         self.temp = tempfile.TemporaryDirectory(dir="/dev/shm", prefix="qb-train-")
         data = Path(self.temp.name) / "train.csv"
         try:
@@ -179,6 +189,8 @@ class Research:
                 self.temp = None
 
     def execute(self, source):
+        if self.python_calls >= self.run.task.max_python_calls:
+            raise CandidateError(PYTHON_BUDGET_EXHAUSTED)
         if not isinstance(source,str) or not 0 < len(source.encode()) <= 32768:
             raise CandidateError("provide Python source up to 32 KiB")
         block = f"# --- run_python | call={self.run.call_count} ---\n{source}\n\n"
@@ -192,6 +204,7 @@ class Research:
         self.run.report.notify("research_start", tool="run_python")
         seconds = self.remaining()
         cmd = ["docker","exec","-i",self.name,"timeout","-k","1",str(max(1,int(seconds))),"python","-"]
+        self.python_calls += 1
         code, output, cut = asyncio.run(capture(cmd,source.encode(),seconds+2,8192))
         result = {"exit_code":code, "output":output.decode(errors="replace"), "truncated":cut}
         error = {}

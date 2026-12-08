@@ -1,7 +1,6 @@
 import hashlib
 import json
 import time
-import uuid
 from pathlib import Path
 
 from quant_bench.contracts import (FACTOR_VERSIONS, LEGACY_FACTOR_VERSIONS, LEGACY_LIBRARY_FACTOR_VERSIONS,
@@ -29,6 +28,9 @@ def summarize_usage(directory, *, include_scores=False):
     unversioned = 0
     for path in directory.glob("*/result.json"):
         result = json.loads(path.read_text())
+        # Harbor job summaries share the runs directory with native results.
+        if "n_total_trials" in result and "stats" in result and "task_id" not in result:
+            continue
         reports += 1
         if include_scores and result.get("status") == "scored":
             # Old runs stored the task ID and evaluator in task.json and the start event.
@@ -48,10 +50,14 @@ def summarize_usage(directory, *, include_scores=False):
                 if version in LIBRARY_SCORE_VERSIONS:
                     versions = versions.setdefault(version, {}).setdefault("by_library_version", {})
                     group_key = result["library_version"]
+                elif result.get("feature_library_hash"):
+                    versions = versions.setdefault(version, {}).setdefault("by_feature_library", {})
+                    group_key = result["feature_library_hash"]
                 else:
                     group_key = version
-                group = versions.setdefault(group_key, {"runs": 0, "metrics": {}})
-                group["runs"] += 1
+                group = versions.setdefault(group_key, {})
+                group.setdefault("metrics", {})
+                group["runs"] = group.get("runs", 0) + 1
                 metrics = result.get("metrics", {})
                 if version in FACTOR_VERSIONS + LEGACY_FACTOR_VERSIONS + LIBRARY_SCORE_VERSIONS:
                     counts = group.setdefault("eligibility", {"eligible": 0, "ineligible": 0, "not_evaluable": 0})
@@ -92,19 +98,54 @@ def summarize_usage(directory, *, include_scores=False):
     if include_scores:
         for versions in scores.values():
             for version_group in versions.values():
-                groups = version_group.get("by_library_version", {"legacy": version_group})
-                for group in groups.values():
+                groups = []
+                if "metrics" in version_group:
+                    groups.append(version_group)
+                for key in ("by_library_version", "by_feature_library"):
+                    groups.extend(version_group.get(key, {}).values())
+                for group in groups:
                     for metric in group["metrics"].values():
                         metric["mean"] = metric.pop("sum") / metric["runs"]
         summary.update(scores_by_task_and_evaluator=scores, scored_runs_without_version_or_task=unversioned)
     return summary
 
 
+class RunLogExists(FileExistsError):
+    pass
+
+
+def run_names(kind):
+    while True:
+        now = time.time()
+        stamp = time.strftime("%Y%m%d_%H%M%S", time.localtime(now))
+        yield f"{kind}_{stamp}"
+        # The caller requests another name only if this second was already claimed.
+        time.sleep(max(0, int(now) + 1 - time.time()))
+
+
 class Report:
-    def __init__(self, directory, task, progress=None):
+    def __init__(self, directory, task, progress=None, *, name_in_use=None):
         self.progress = progress
-        self.path = Path(directory).resolve() / f"{task.kind}_{uuid.uuid4().hex}"
-        self.path.mkdir(parents=True, mode=0o700)
+        root = Path(directory).resolve()
+        root.mkdir(parents=True, exist_ok=True)
+        open_log = getattr(progress, "open_run_log", None)
+        for name in run_names(task.kind):
+            if name_in_use is not None and name_in_use(name):
+                continue
+            path = root / name
+            try:
+                path.mkdir(mode=0o700)
+            except FileExistsError:
+                continue
+            try:
+                self.log_path = open_log(path) if open_log else None
+            except OSError as exc:
+                path.rmdir()
+                if isinstance(exc, RunLogExists):
+                    continue
+                raise
+            self.path = path
+            break
         (self.path / "submissions").mkdir()
         self.write("task.json", task.model_dump(mode="json"))
 

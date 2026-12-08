@@ -1,7 +1,8 @@
 version: 1
-id: factor_cn_001_research
-kind: factor
-objective: Construct a cross-sectional factor for the given stocks that predicts the next trading day's close-to-close return.
+id: prediction_alpha158_cn_001_research
+factor_library_path: ../../../factor-library/alpha158.json
+kind: prediction
+objective: Train a model on the supplied factor history and submit an inference bundle that predicts each stock's return from the open on T+1 to the open on T+2. Maximize mean daily cross-sectional RankIC on the hidden test set. MSE and RMSE measure return prediction error.
 universe: [sh600000, sh600036, sh601398, sz000001, sh600519]
 train: [2023-01-01, 2023-12-31]
 validation: [2024-01-01, 2024-06-30]
@@ -10,5 +11,6 @@ signal_time: after_close_Asia/Shanghai
 horizon: 1
 adjustment: {research: hfq}
 max_trials: 5
+max_python_calls: 15
 timeout_seconds: 5000
 research_sources: [arxiv, semantic_scholar, openreview, github, cninfo_announcements, akshare_reports, alternative_news_cctv, duckduckgo]

@@ -1,0 +1,48 @@
+version: 1
+id: prediction_cn_next_day_return_001
+kind: prediction
+objective: >-
+  Train a model on the supplied daily observations to forecast each stock's
+  return from the open on T+1 to the open on T+2. Submit an inference bundle containing
+  the prediction code and its fitted assets. Maximize mean daily cross-sectional RankIC between predicted
+  and realized returns. MSE and RMSE are secondary measures of return prediction error.
+universe:
+  - sh600000
+  - sh600036
+  - sh601601
+  - sh600030
+  - sh600600
+  - sz000858
+  - sh600887
+  - sh600660
+  - sh600066
+  - sh600276
+  - sz000538
+  - sh600309
+  - sh601899
+  - sh601088
+  - sh600028
+  - sh600900
+  - sh601006
+  - sh600009
+  - sh600104
+  - sz002415
+train: [2024-10-01, 2025-03-31]
+validation: [2025-04-01, 2025-06-30]
+test: [2025-07-01, 2025-09-30]
+signal_time: after_close_Asia/Shanghai
+horizon: 1
+adjustment: {research: hfq}
+max_trials: 5
+timeout_seconds: 5000
+factor_library_path: ../../factor-library/alpha158.json
+max_python_calls: 15
+research_sources:
+  - arxiv
+  - semantic_scholar
+  - openreview
+  - github
+  - cninfo_announcements
+  - akshare_reports
+  - alternative_news_cctv
+  - duckduckgo

@@ -10,16 +10,15 @@ import pandas as pd
 from quant_bench.contracts import CandidateError, DataUnavailable
 from quant_bench.data.policy import FIELDS
 from quant_bench.research.runtime import container
-from .metrics import next_close_returns, rank_metrics
+from .metrics import open_to_open_returns, rank_metrics
 
 
 def batches(panel, bounds, features=None):
     close = panel.close.unstack("symbol").sort_index()
-    prices = close.loc[str(bounds[0]):str(bounds[1])]
-    truth = next_close_returns(prices).iloc[:-1]
+    truth = open_to_open_returns(panel, bounds)
     if not truth.notna().any().any():
-        raise DataUnavailable("no consecutive closing prices in evaluation period")
-    # Determine requests from day-t availability; day-t+1 availability is private.
+        raise DataUnavailable("no valid T+1 to T+2 opening returns in evaluation period")
+    # Determine requests from day-t availability; future opens are private.
     visible = panel[list(FIELDS)] if features is None else features
     visible = visible.loc[panel.close.dropna().index]
     groups = iter(visible.reset_index().sort_values(["date", "symbol"]).groupby("date"))
@@ -32,7 +31,7 @@ def batches(panel, bounds, features=None):
             frame = frame.astype(object).where(frame.notna(), None)
             pending.extend(frame.to_dict("records"))
             day_group = next(groups, None)
-        symbols = prices.loc[day].dropna().index.tolist()
+        symbols = close.loc[day].dropna().index.tolist()
         if symbols:
             yield day, {"as_of":day.date().isoformat(), "symbols":symbols, "rows":pending}, truth.loc[day]
             pending = []
@@ -76,15 +75,18 @@ async def infer(name, panel, bounds, features=None):
     pred = pd.DataFrame.from_dict(predictions, orient="index")
     truth = pd.DataFrame(targets).T
     metrics = rank_metrics(pred, truth, allow_undefined=True)
-    metrics["mse"] = float(((pred-truth)**2).stack().mean())
-    if not math.isfinite(metrics["mse"]):
+    mse = float(((pred-truth)**2).stack().mean())
+    bps_per_unit = 10_000
+    mse_bps2 = mse * bps_per_unit**2
+    if not math.isfinite(mse_bps2):
         raise CandidateError("non-finite prediction metric")
+    metrics.update(mse=mse, mse_bps2=mse_bps2, rmse_bps=math.sqrt(mse) * bps_per_unit)
     return metrics
 
 
 def score_bundle(task, session, bundle, image, stage, timeout, *, deadline=None):
     panel = session.history(stage)
-    features = session.prediction_features(stage) if task.prediction_inputs == "alpha158" else None
+    features = session.prediction_features(stage) if task.feature_library else None
     if deadline is not None:
         timeout = min(timeout, deadline - time.monotonic())
         if timeout <= 0:

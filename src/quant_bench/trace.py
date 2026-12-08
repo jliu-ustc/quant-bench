@@ -1,5 +1,6 @@
 """Persist call metadata without copying free-form arguments or provider responses."""
 import re
+from .contracts import PYTHON_BUDGET_EXHAUSTED
 from .data.policy import BARS, FIELDS
 from .report import fingerprint
 
@@ -28,7 +29,7 @@ def request_summary(args):
 def safe_error(exc):
     # Worker exceptions, bad dates and Python type errors can echo arbitrary input.
     msg = str(exc)
-    fixed = {"use a task symbol followed by optional keywords", "versioned PDF unavailable", "unavailable research part", "research source disabled", "invalid research query", "invalid research offset",
+    fixed = {PYTHON_BUDGET_EXHAUSTED, "use a task symbol followed by optional keywords", "versioned PDF unavailable", "unavailable research part", "research source disabled", "invalid research query", "invalid research offset",
              "invalid research cutoff", "unknown research result", "search from offset zero first", "Queries must use a task symbol and dates within training.", "unknown or empty field selection",
              "unknown interface", "unknown result or column", "unknown result", "unsupported aggregation",
              "invalid formula syntax", "unknown field, operator or unsupported syntax",

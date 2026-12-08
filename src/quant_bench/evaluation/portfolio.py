@@ -1,86 +1,95 @@
+"""Daily target-weight backtest on backward-adjusted open and close returns."""
 import math
+
+import numpy as np
 import pandas as pd
-from qlib.backtest.decision import Order
-from qlib.backtest.account import Account
-from .qlib_data import PanelExchange
+
 from quant_bench.contracts import CandidateError, MissingCapability
 from .execution import Worker
 from .metrics import performance
 
 
-def score(source, panel, period, rules, confirm_halt=None, signal_close=None):
-    close = panel.close.unstack("symbol")
-    signals = close if signal_close is None else signal_close
-    returns = signals.pct_change(fill_method=None)
-    forecast = -signals.pct_change(5, fill_method=None)
+PRICE_LIMIT_ATOL = 1e-9  # Absolute tolerance in CNY per share.
+
+
+def _targets(worker, state, symbols, current, rules):
+    requested = worker.call("weights", state)
+    if not isinstance(requested, dict) or requested.keys() - state["weights"].keys():
+        raise CandidateError("invalid weight map")
+    if any(type(w) not in (int, float) or not math.isfinite(w) or not 0 <= w <= rules.max_weight
+           for w in requested.values()) or sum(requested.values()) > 1 + 1e-9:
+        raise CandidateError("budget or position cap exceeded")
+    target = np.array([requested.get(s, 0.0) for s in symbols])
+    if np.abs(target - current).sum() > rules.max_turnover + 1e-9:
+        raise CandidateError("turnover cap exceeded")
+    return target
+
+
+def _quote(panel, column, index, symbols, default=np.nan):
+    if column not in panel:
+        return np.full((len(index), len(symbols)), default)
+    return panel[column].unstack("symbol").reindex(index=index, columns=symbols).to_numpy(dtype=float)
+
+
+def score(source, panel, period, rules, confirm_halt=None):
+    close = panel.close.unstack("symbol").sort_index()
+    symbols = close.columns
     dates = close.loc[str(period[0]):str(period[1])].index
-    symbols = sorted(close.columns)
-    exchange = PanelExchange(panel.loc[(slice(None), dates[1:]), :], rules, confirm_halt)
-    account = Account(init_cash=rules.initial_cash, benchmark_config={"benchmark": None})
-    position = account.current_position
-    registrations = {}
-    entitlements = {}
-    if "distributions" in panel:
-        for (symbol, _), events in panel.loc[(slice(None), dates), "distributions"].items():
-            for event in events:
-                registrations.setdefault(event.record, set()).add(symbol)
+    history = close.pct_change(fill_method=None)
+    forecasts = -close.pct_change(5, fill_method=None)
+    opening = _quote(panel, "open", dates, symbols)
+    closing = close.loc[dates].to_numpy(dtype=float)
+    raw_open = _quote(panel, "raw_open", dates, symbols)
+    halted = (_quote(panel, "suspended", dates, symbols, False) == 1) | (_quote(panel, "volume", dates, symbols) == 0)
+    missing = _quote(panel, "source_row_missing", dates, symbols, False) == 1
+    upper = _quote(panel, "limit_up", dates, symbols)
+    lower = _quote(panel, "limit_down", dates, symbols)
+    limited = (rules.price_limits == "directional") & (_quote(panel, "no_price_limit", dates, symbols, False) != 1)
+
+    cash = rules.initial_cash
+    holdings = np.zeros(len(symbols))  # Market values at the last close.
+    nav, turnover = [cash], []
+    last_close = closing[0].copy()
     with Worker(source) as worker:
-        for day, following in zip(dates[:-1], dates[1:]):
-            for symbol in registrations.get(day, ()):
-                entitlements[day, symbol] = position.get_stock_amount(symbol)
-            current = dict.fromkeys(symbols, 0.0)
-            current.update(position.get_stock_weight_dict(only_stock=False))
-            state = {"date": str(day.date()), "cash": position.get_cash(), "weights": current,
-                     "limits": rules.model_dump(), "predictions": forecast.loc[day].dropna().to_dict(),
-                     "history": {s: returns.loc[:day, s].dropna().tail(20).tolist() for s in symbols}}
-            weights = worker.call("weights", state)
-            if not isinstance(weights, dict) or set(weights)-set(symbols):
-                raise CandidateError("invalid weight map")
-            if any(type(v) not in (int,float) or not math.isfinite(v) or not 0 <= v <= rules.max_weight
-                   for v in weights.values()) or sum(weights.values()) > 1+1e-9:
-                raise CandidateError("budget or position cap exceeded")
-            if sum(abs(weights.get(s,0)-current[s]) for s in symbols) > rules.max_turnover+1e-9:
-                raise CandidateError("turnover cap exceeded")
-            bars = panel.xs(following, level="date")
-            if "distributions" in bars:
-                mark = bars.reference
-                for symbol, events in bars.distributions.items():
-                    for event in events:
-                        held = entitlements.get((event.record, symbol), 0)
-                        if held and event.shares:
-                            raise MissingCapability(f"{symbol} {following.date()}: unsupported stock distribution")
-                        position.position["cash"] += held * float(event.cash)
-                    if events and position.get_stock_amount(symbol):
-                        position.update_stock_price(symbol, mark[symbol])
-            else:
-                mark = close.loc[:day].ffill().iloc[-1]
-            # Weights were frozen at decision close. Size after ex-date bookkeeping.
-            account_value = position.calculate_value()
-            buys = []
-            for symbol in symbols:
-                target = weights.get(symbol, 0)
-                if target and pd.isna(mark[symbol]):
-                    if exchange.skip_open(symbol, following):
-                        continue
-                    raise MissingCapability(f"{symbol} {day.date()}: missing decision close")
-                quantity = target * account_value / mark[symbol] if target else 0.0
-                delta = quantity - position.get_stock_amount(symbol)
-                if abs(delta) < 1e-8:
-                    continue
-                direction = Order.BUY if delta > 0 else Order.SELL
-                order = Order(symbol, abs(delta), direction, following, following)
-                if not exchange.check_order(order):
-                    continue
-                if direction == Order.SELL:
-                    exchange.deal_order(order, trade_account=account)
-                else:
-                    buys.append(order)
-            required = sum(order.amount * bars.at[order.stock_id, "open"] for order in buys) * (1 + rules.buy_fee)
-            scale = min(1.0, position.get_cash() / required) if required else 0.0
-            for order in buys:
-                order.amount *= scale
-                exchange.deal_order(order, trade_account=account)
-            account.update_current_position(following, following, exchange)
-            account.update_portfolio_metrics(following, following)
-    report = account.portfolio_metrics.generate_portfolio_metrics_dataframe()
-    return performance([rules.initial_cash, *report["account"]], report["turnover"])
+        for i in range(1, len(dates)):
+            day, following = dates[i - 1], dates[i]
+            current = holdings / nav[-1]
+            state = {"date": str(day.date()), "cash": cash, "weights": dict(zip(symbols, current)),
+                     "limits": rules.model_dump(), "predictions": forecasts.loc[day].dropna().to_dict(),
+                     "history": {s: history.loc[:day, s].dropna().tail(20).tolist() for s in symbols}}
+            target = _targets(worker, state, symbols, current, rules)
+
+            # Overnight returns belong to yesterday's holdings. Unquoted positions keep their last mark.
+            valid_open = np.isfinite(opening[i]) & (opening[i] > 0) & ~halted[i]
+            mark = np.where(valid_open, opening[i], last_close)
+            held = holdings > 0
+            holdings[held] *= mark[held] / last_close[held]
+            opening_nav = cash + holdings.sum()
+            delta = target * opening_nav - holdings
+            wants_trade = np.abs(delta) > opening_nav * 1e-12
+            upper_applies = limited[i] & np.isfinite(upper[i]) & (upper[i] > 0)
+            lower_applies = limited[i] & np.isfinite(lower[i]) & (lower[i] > 0)
+            needs_raw = ((delta > 0) & upper_applies) | ((delta < 0) & lower_applies)
+            tradable = valid_open & (~needs_raw | (np.isfinite(raw_open[i]) & (raw_open[i] > 0)))
+            for j in np.flatnonzero(wants_trade & ~tradable & ~halted[i]):
+                if not (confirm_halt and confirm_halt(symbols[j], following, bool(missing[i, j]))):
+                    raise MissingCapability(f"{symbols[j]} {following.date()}: missing valid execution open")
+
+            at_upper = upper_applies & (raw_open[i] >= upper[i] - PRICE_LIMIT_ATOL)
+            at_lower = lower_applies & (raw_open[i] <= lower[i] + PRICE_LIMIT_ATOL)
+            sells = np.where(tradable & wants_trade & ~at_lower, np.maximum(-delta, 0), 0)
+            buys = np.where(tradable & wants_trade & ~at_upper, np.maximum(delta, 0), 0)
+            cash += sells.sum() * (1 - rules.sell_fee)
+            cost = buys.sum() * (1 + rules.buy_fee)
+            if cost > cash:
+                buys *= cash / cost
+            cash = max(0.0, cash - buys.sum() * (1 + rules.buy_fee))
+            holdings = np.maximum(0.0, holdings + buys - sells)
+
+            end_mark = np.where(np.isfinite(closing[i]) & (closing[i] > 0) & ~halted[i], closing[i], mark)
+            held = holdings > 0
+            holdings[held] *= end_mark[held] / mark[held]
+            last_close = end_mark
+            nav.append(cash + holdings.sum())
+            turnover.append((buys.sum() + sells.sum()) / opening_nav)
+    return performance(nav, turnover)
