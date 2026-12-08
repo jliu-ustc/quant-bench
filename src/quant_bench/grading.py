@@ -79,11 +79,15 @@ def grade_run(task, frozen, output, market, *, snapshot_store=None):
     current = task.model_dump(mode="json")
     # Pre-audit records did not serialize these fields. Only the historical
     # repair evaluator ever had an implicit equal-weight specification.
-    for field in ("allocation_rules", "prediction_level", "walk_forward_fold", "mining_rules", "diagnosis_rules", "baseline_features", "python_call_timeout_seconds"):
+    for field in ("end_to_end_level", "allocation_rules", "prediction_level", "walk_forward_fold", "mining_rules", "diagnosis_rules", "baseline_features", "python_call_timeout_seconds"):
         if field not in contract and (current.get(field) is None or
                 (field == "diagnosis_rules" and task.diagnosis == "repair"
                  and raw.get("evaluator") == "diagnosis-daily-3-hfq")):
             current.pop(field, None)
+    if task.end_to_end_level:
+        from .evaluation.end_to_end import rules_digest
+        if raw.get("rules_sha256") != rules_digest(task):
+            raise ValueError("end-to-end rules differ from frozen run")
     if task.allocation_rules:
         from .evaluation.allocation import rules_digest
         if raw.get("rules_sha256") != rules_digest(task):

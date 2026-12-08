@@ -149,6 +149,7 @@ class Task(Strict):
     id: str
     kind: Literal["factor", "prediction", "portfolio", "diagnosis", "end_to_end"]
     prediction_level: Literal["easy", "medium", "hard"] | None = None
+    end_to_end_level: Literal["easy", "medium", "hard"] | None = None
     allocation_rules: AllocationRules | None = None
     prediction_inputs: Literal["bars", "alpha158", "mixed"] = "bars"
     factor_library_path: Path | None = None
@@ -207,7 +208,7 @@ class Task(Strict):
 
     @property
     def primary_metric(self):
-        if self.allocation_rules:
+        if self.allocation_rules or self.end_to_end_level:
             return "portfolio_utility"
         if self.mining_rules:
             return {"easy": "rank_ic", "medium": "incremental_ic",
@@ -226,6 +227,8 @@ class Task(Strict):
 
     @property
     def evaluator_version(self):
+        if self.end_to_end_level:
+            return "end-to-end-utility-v1"
         if self.allocation_rules:
             return self.allocation_rules.rule
         if self.prediction_level:
@@ -253,6 +256,8 @@ class Task(Strict):
             private.update({"baseline", "public_log"})
         if self.diagnosis_trials is None:
             private.add("diagnosis_trials")
+        if not self.end_to_end_level:
+            private.add("end_to_end_level")
         if not self.prediction_level:
             private.add("prediction_level")
         if not self.allocation_rules:
@@ -302,7 +307,7 @@ class Task(Strict):
     @model_validator(mode="after")
     def consistent(self):
         rules = self.mining_rules
-        volume_limited = self.allocation_rules is not None and self.allocation_rules.rule == "allocation-utility-v2"
+        volume_limited = bool(self.end_to_end_level or (self.allocation_rules and self.allocation_rules.rule == "allocation-utility-v2"))
         if volume_limited != isinstance(self.portfolio, VolumeLimitedTrading):
             raise ValueError("allocation-utility-v2 requires explicit slippage and volume limits")
         if self.python_call_timeout_seconds is not None and self.version == 1 and self.kind != "prediction":
@@ -320,7 +325,13 @@ class Task(Strict):
         if self.allocation_rules and (self.kind != "portfolio" or self.version != 2 or
                 not self.dynamic_universe or self.admission or self.research_sources):
             raise ValueError("graded allocation requires a closed v2 dynamic portfolio task")
-        if self.horizon != 1 and not (rules or self.prediction_level or self.allocation_rules):
+        if self.end_to_end_level:
+            mixed = self.end_to_end_level != "hard"
+            if (self.kind != "end_to_end" or self.version != 2 or not self.dynamic_universe
+                    or self.research_sources or self.admission or bool(self.factor_library_path) != mixed
+                    or self.prediction_inputs != ("mixed" if mixed else "bars")):
+                raise ValueError("invalid graded end-to-end input contract")
+        if self.horizon != 1 and not (rules or self.prediction_level or self.allocation_rules or self.end_to_end_level):
             raise ValueError("five-day labels require a versioned mining, prediction or allocation task")
         if rules:
             if self.kind != "factor" or self.version != 2 or self.admission or not self.dynamic_universe:
@@ -424,7 +435,7 @@ class Task(Strict):
         if self.factor_library_path is not None or self.prediction_inputs == "alpha158":
             from .evaluation.feature_library import FeatureLibrary
             self._feature_library = FeatureLibrary.load(self.factor_library_path, self.train[1])
-            if self.prediction_level and not self._feature_library.standard:
+            if (self.prediction_level or self.end_to_end_level) and not self._feature_library.standard:
                 raise ValueError("graded prediction requires the complete ordered Alpha158 library")
             if self.mining_rules and self._feature_library.qlib_columns:
                 raise ValueError("mining references must be supported mining expressions")

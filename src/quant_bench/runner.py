@@ -12,7 +12,8 @@ from .research.gateway import GatewayConfig, ResearchGateway
 from .research.gateway.market import TrainingMarket
 from .evaluation import evaluate
 from .evaluation.prediction import score_bundle
-from .evaluation.pipeline import required_files, score_submission
+from .evaluation.pipeline import required_files
+from .evaluation.end_to_end import score_submission
 from .research.runtime import Research
 from .research import gpu as gpu_jobs
 from .trace import TOOLS, request_summary, safe_error, request_tag
@@ -416,6 +417,9 @@ class Run:
         if self.task.mining_rules:
             from .evaluation.mining import rules_digest
             result.update(rules_sha256=rules_digest(self.task), difficulty=self.task.mining_rules.difficulty)
+        if self.task.end_to_end_level:
+            from .evaluation.end_to_end import rules_digest
+            result.update(rules_sha256=rules_digest(self.task), difficulty=self.task.end_to_end_level)
         if self.task.prediction_level:
             from .evaluation.forecast import rules_digest
             result.update(rules_sha256=rules_digest(self.task), difficulty=self.task.prediction_level)

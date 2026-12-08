@@ -163,14 +163,14 @@ def daily_contract(task):
     columns = list(task.feature_library.columns) if task.feature_library else []
     if not columns or task.prediction_inputs == "mixed":
         columns = ["open", "high", "low", "close", "volume", *columns]
-    if task.prediction_level:
+    if task.prediction_level or task.end_to_end_level:
         columns.insert(5, "vwap")
     if task.kind == "factor":
         columns.append("vwap")
     exit_day = task.horizon + 1
     excluded = "two" if exit_day == 2 else str(exit_day)
     tail = (f"The last {excluded} dates have no realized training label. Portfolio decisions still run daily "
-            "through the final executable holding period." if task.allocation_rules else
+            "through the final executable holding period." if task.allocation_rules or task.end_to_end_level else
             f"Each evaluation period excludes its last {excluded} decision dates.")
     parts = [task.objective, _MARKET_DATA,
         f"Use run_python up to {task.max_python_calls} times. Read /data/train/{filename} "
@@ -308,7 +308,21 @@ def daily_contract(task):
                               "predict(history, as_of, symbols) and returning a dictionary of decimal returns."]
             if task.feature_library:
                 parts += ["The strategy history includes the supplied training feature columns as well as OHLCV."]
-        if full:
+        if task.end_to_end_level:
+            parts += ["Use trial(stage='factor'|'prediction'|'portfolio'|'full', bundle_dir=...). Only full submissions "
+                      "can be frozen. A portfolio-only trial receives the common train-fitted ridge predictions. "
+                      "The model receives the last 60 sessions including as_of and must predict every current member, "
+                      "even when a quote is missing. The allocator receives six price/volume columns, present and "
+                      "past eligible members, actual weights and today's predictions. Five-day forecasts update daily. "
+                      "Signals are required through the final executable decision even if its label has not matured. "
+                      "Utility per quarter is 252*(mean(net daily returns)-2*sample variance); three quarters have equal "
+                      "weight. Cash earns zero. Trades pay fees and 5bp one-way slippage, capped at 2.5% of prior 20-day "
+                      "average share volume. The evaluator also replays the candidate with a fixed allocator and a "
+                      "common reference forecast for attribution. Only the complete submission determines rank."]
+            if task.end_to_end_level == "easy":
+                parts += ["Run runpy.run_path('/data/baseline/train.py',run_name='__main__') to build "
+                          "/work/submission, including fitted weights and both entry points."]
+        elif full:
             parts += ["trial accepts stage='factor', 'prediction', 'portfolio' or 'full'. A prediction trial includes "
                       "factor generation. A standalone portfolio trial receives no signals. Each consumes one shared trial. "
                       "Only full trials can be selected for final submission. Net Sharpe alone determines the rank."]

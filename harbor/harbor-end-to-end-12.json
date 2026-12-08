@@ -1,0 +1,56 @@
+{
+  "n_concurrent_trials": 1,
+  "agents": [
+    {
+      "import_path": "quant_bench.harbor.agents:Pi",
+      "model_name": "DeepSeek-V4.1-Flash",
+      "skip_model_parsing": true
+    }
+  ],
+  "verifier": {
+    "import_path": "quant_bench.harbor.verifier:QuantBenchVerifier"
+  },
+  "tasks": [
+    {
+      "path": "harbor/tasks/end_to_end_cn_1d_easy"
+    },
+    {
+      "path": "harbor/tasks/end_to_end_us_1d_easy"
+    },
+    {
+      "path": "harbor/tasks/end_to_end_cn_1d_medium"
+    },
+    {
+      "path": "harbor/tasks/end_to_end_us_1d_medium"
+    },
+    {
+      "path": "harbor/tasks/end_to_end_cn_1d_hard"
+    },
+    {
+      "path": "harbor/tasks/end_to_end_us_1d_hard"
+    },
+    {
+      "path": "harbor/tasks/end_to_end_cn_5d_easy"
+    },
+    {
+      "path": "harbor/tasks/end_to_end_us_5d_easy"
+    },
+    {
+      "path": "harbor/tasks/end_to_end_cn_5d_medium"
+    },
+    {
+      "path": "harbor/tasks/end_to_end_us_5d_medium"
+    },
+    {
+      "path": "harbor/tasks/end_to_end_cn_5d_hard"
+    },
+    {
+      "path": "harbor/tasks/end_to_end_us_5d_hard"
+    }
+  ],
+  "environment": {
+    "type": "docker",
+    "force_build": false
+  },
+  "jobs_dir": "runs"
+}

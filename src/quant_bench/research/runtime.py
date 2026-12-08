@@ -160,7 +160,11 @@ class Research:
             return
         self.resolve_image()
         bars = self.run.session.partition("train")
-        if self.run.task.prediction_level:
+        if self.run.task.end_to_end_level:
+            from ..evaluation.end_to_end import inputs
+            panel = inputs(self.run.session, "train")
+            filename = "features.csv" if self.run.task.feature_library else "bars.csv"
+        elif self.run.task.prediction_level:
             from ..evaluation.forecast import train_table
             panel = train_table(self.run.session)
             filename = "features.csv"
@@ -185,6 +189,10 @@ class Research:
                 panel.reset_index().sort_values(["date","symbol"]).to_csv(data,index=False)
             data.chmod(0o444)
             mounts = [(data, f"/data/train/{filename}")]
+            if self.run.task.end_to_end_level == "easy":
+                template = Path(__file__).with_name("end_to_end_template.py")
+                mounts.extend([(template, "/data/baseline/train.py"),
+                               (template.with_name("ridge_template.py"), "/data/baseline/ridge.py")])
             if self.run.task.prediction_level == "easy":
                 mounts.append((Path(__file__).with_name("ridge_template.py"), "/data/baseline/train.py"))
             if self.run.task.baseline:
