@@ -113,6 +113,21 @@ class RepairRules(Strict):
     rule: Literal["equal-weight-v1"]
 
 
+class AllocationRules(Strict):
+    rule: Literal["allocation-utility-v1"]
+    difficulty: Literal["easy", "medium", "hard"]
+    signal_model: Literal["ridge", "lightgbm"] = "ridge"
+    tracking_limit_pp: float | None = Field(default=None, gt=0)
+    quarterly_allowance: float | None = Field(default=None, ge=0)
+
+    @model_validator(mode="after")
+    def check_risk_limits(self):
+        required = self.difficulty == "hard"
+        if any((v is not None) != required for v in (self.tracking_limit_pp, self.quarterly_allowance)):
+            raise ValueError("both risk limits are required exclusively on hard allocation tasks")
+        return self
+
+
 class Task(Strict):
     version: Literal[1, 2]
     market: Literal["cn", "us"] = "cn"
@@ -128,6 +143,7 @@ class Task(Strict):
     id: str
     kind: Literal["factor", "prediction", "portfolio", "diagnosis", "end_to_end"]
     prediction_level: Literal["easy", "medium", "hard"] | None = None
+    allocation_rules: AllocationRules | None = None
     prediction_inputs: Literal["bars", "alpha158", "mixed"] = "bars"
     factor_library_path: Path | None = None
     _feature_library = PrivateAttr(default=None)
@@ -185,6 +201,8 @@ class Task(Strict):
 
     @property
     def primary_metric(self):
+        if self.allocation_rules:
+            return "portfolio_utility"
         if self.mining_rules:
             return {"easy": "rank_ic", "medium": "incremental_ic",
                     "hard": "robust_incremental_ic"}[self.mining_rules.difficulty]
@@ -202,6 +220,8 @@ class Task(Strict):
 
     @property
     def evaluator_version(self):
+        if self.allocation_rules:
+            return self.allocation_rules.rule
         if self.prediction_level:
             return "prediction-transfer-v1"
         if self.mining_rules:
@@ -229,6 +249,8 @@ class Task(Strict):
             private.add("diagnosis_trials")
         if not self.prediction_level:
             private.add("prediction_level")
+        if not self.allocation_rules:
+            private.add("allocation_rules")
         if self.python_call_timeout_seconds is None:
             private.add("python_call_timeout_seconds")
         if not self.reference_library or self.mining_rules:
@@ -286,8 +308,11 @@ class Task(Strict):
                 not self.dynamic_universe or self.prediction_inputs != "mixed" or
                 not self.factor_library_path or self.research_sources or self.admission):
             raise ValueError("graded prediction requires a closed mixed v2 dynamic task")
-        if self.horizon != 1 and not (rules or self.prediction_level):
-            raise ValueError("only versioned mining or graded prediction tasks allow five-day labels")
+        if self.allocation_rules and (self.kind != "portfolio" or self.version != 2 or
+                not self.dynamic_universe or self.admission or self.research_sources):
+            raise ValueError("graded allocation requires a closed v2 dynamic portfolio task")
+        if self.horizon != 1 and not (rules or self.prediction_level or self.allocation_rules):
+            raise ValueError("five-day labels require a versioned mining, prediction or allocation task")
         if rules:
             if self.kind != "factor" or self.version != 2 or self.admission or not self.dynamic_universe:
                 raise ValueError("mining requires a dynamic v2 factor task without admission")

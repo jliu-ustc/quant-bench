@@ -36,7 +36,7 @@ def _quote(panel, column, index, symbols, default=np.nan):
 
 
 def score(source, panel, period, rules, confirm_halt=None, *, strategy=None, signals=None, output=None,
-          rebalance_every=1):
+          rebalance_every=1, monitor=None):
     """The optional cadence applies only to discretionary decisions, counted in sessions."""
     daily = strategy is not None
     if type(rebalance_every) is not int or rebalance_every < 1 or (not daily and rebalance_every != 1):
@@ -86,7 +86,10 @@ def score(source, panel, period, rules, confirm_halt=None, *, strategy=None, sig
                     signal = None if signals is None else (signals.loc[day].dropna().to_dict() if day in signals.index else {})
                     if signal is not None and membership is not None:
                         signal = {s: v for s, v in signal.items() if s in state["weights"]}
-                    requested = worker(day, state, rules.model_dump(), signal)
+                    constraints = rules.model_dump()
+                    if monitor is not None:
+                        constraints = monitor.constraints(day, state, constraints)
+                    requested = worker(day, state, constraints, signal)
                 else:
                     state.update(date=str(day.date()), limits=rules.model_dump(),
                                  predictions=forecasts.loc[day].dropna().to_dict(),
@@ -104,6 +107,8 @@ def score(source, panel, period, rules, confirm_halt=None, *, strategy=None, sig
             if terminal:
                 # Mark at the last open. Do not open a position without its exit window.
                 nav.append(opening_nav)
+                if monitor is not None:
+                    monitor.observe(day, following, holdings, cash)
                 break
             open_navs.append(opening_nav)
             # Only the exchange simulator sees the next session's changes. Cancel buys
@@ -135,6 +140,8 @@ def score(source, panel, period, rules, confirm_halt=None, *, strategy=None, sig
                 buys *= cash / cost
             cash = max(0.0, cash - buys.sum() * (1 + rules.buy_fee))
             holdings = np.maximum(0.0, holdings + buys - sells)
+            if monitor is not None:
+                monitor.observe(day, following, holdings, cash)
 
             if daily:
                 reported = active if membership is None else active | (buys > 0) | (sells > 0)
@@ -155,6 +162,8 @@ def score(source, panel, period, rules, confirm_halt=None, *, strategy=None, sig
     # Rebase daily P&L on execution opens; fees at an open belong to the new position.
     result = performance([rules.initial_cash, *open_navs[1:], nav[-1]], turnover)
     result["fees"] = float(fees)
+    if monitor is not None:
+        result.update(monitor.result([rules.initial_cash, *open_navs[1:], nav[-1]], output))
     if membership is not None:
         result["unliquidated_exits"] = {symbols[j]: float(holdings[j])
                                         for j in np.flatnonzero(~membership[-1] & (holdings > 0))}

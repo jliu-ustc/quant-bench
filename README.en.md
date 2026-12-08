@@ -4,13 +4,13 @@ English · [简体中文](README.md)
 
 Quant Bench evaluates research agents on Chinese and US equities. Harbor launches each native agent. Quant Bench supplies a scoped MCP session, a private Python workspace and a verifier. Agents can validate their work or freeze a submission directly.
 
-The benchmark in `tasks/` contains 42 graded tasks, with 14 per difficulty level. These include 12 factor discovery tasks, [12 return forecasting tasks](docs/gpu-prediction.md) and 18 blind strategy audits. The 14 tasks in [examples](examples/README.md) support demos, regression tests and historical replay. The framework supports all five task types below.
+The benchmark in `tasks/` contains 54 graded tasks, with 18 per difficulty level. These include 12 factor discovery tasks, [12 return forecasting tasks](docs/gpu-prediction.md), [12 portfolio construction tasks](docs/portfolio.md) and 18 blind strategy audits. The 14 tasks in [examples](examples/README.md) support demos, regression tests and historical replay.
 
 | Task | Submission | Primary metric |
 | --- | --- | --- |
 | Factor discovery | One Qlib expression | RankIC, incremental IC or robust incremental IC |
 | Return prediction | Inference code and fitted assets | Mean daily RankIC |
-| Portfolio construction | An autonomous strategy bundle | Net Sharpe |
+| Portfolio construction | Daily target weights and a discretionary cash position | Mean quarterly net mean–variance utility, with a realized-holdings risk constraint on hard tasks |
 | Strategy diagnosis | Verdict, reproducer and repaired code or a rebalancing fraction | Audit score or median paired change in net Sharpe. Legacy tasks retain their metrics. |
 | End-to-end research | Private factors, model and strategy | Net Sharpe |
 
@@ -18,7 +18,7 @@ The [18-task audit matrix](docs/audit-levels.md) covers three difficulty levels 
 
 The [separate diagnosis matrix](docs/diagnosis.md) runs six blind audits and one constrained rebalancing task. Use `python tests/harbor_matrix.py audit-local --diagnosis` for deterministic local answers.
 
-The ten default acceptance tasks cover 20 symbols per market. Training runs from October 2024 through March 2025, validation covers Q2 2025 and hidden scoring covers Q3 2025. After the close on T, predict the absolute return between the adjusted opens of T+1 and T+2. Independent portfolio tasks supply no return forecast.
+The ten default acceptance examples cover 20 symbols per market. Training runs from October 2024 through March 2025, validation covers Q2 2025 and hidden scoring covers Q3 2025. Graded portfolio tasks supply daily full-index return forecasts for one or five sessions.
 
 See [Harbor setup](docs/harbor.md), [task authoring](docs/tasks.md) and the [acceptance report](docs/v3-acceptance.md). Test the 10 × 3 × 2 example matrix with the local deterministic provider first. A standard Harbor run uses the configured model services and may incur charges.
 

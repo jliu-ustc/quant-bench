@@ -173,6 +173,9 @@ class Research:
         if not self.run.task.prediction_level:
             panel = panel.loc[member_rows(bars).index].copy()
             panel["y"] = open_to_open_returns(bars, horizon=self.run.task.horizon).T.stack()
+            if self.run.task.allocation_rules:
+                from ..evaluation.allocation_signals import fixed_signals
+                panel["signal"] = fixed_signals(self.run.session, "train").T.stack()
         self.temp = tempfile.TemporaryDirectory(dir="/dev/shm", prefix="qb-train-")
         data = Path(self.temp.name) / "train.csv"
         try:

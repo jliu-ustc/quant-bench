@@ -1,0 +1,25 @@
+version: 2
+id: portfolio_cn_1d_hard
+kind: portfolio
+market: cn
+objective: Allocate capital and cash from daily full-index 1-session forecasts to maximize net mean-variance utility.
+universe: csi300+csi500
+train: [2023-01-01, 2024-12-31]
+validation: [2025-01-01, 2025-06-30]
+test: [2025-07-01, 2025-09-30]
+signal_time: after_close_Asia/Shanghai
+horizon: 1
+adjustment: {research: hfq}
+research_sources: []
+allocation_rules:
+  rule: allocation-utility-v1
+  difficulty: hard
+  tracking_limit_pp: 6.394
+  quarterly_allowance: 24.567
+portfolio:
+  price_limits: directional
+  initial_cash: 1000000
+  max_weight: 0.05
+  max_turnover: 0.4
+  buy_fee: 0.0005
+  sell_fee: 0.0015

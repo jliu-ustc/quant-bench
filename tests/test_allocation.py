@@ -1,0 +1,158 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from quant_bench.contracts import Task
+from quant_bench.evaluation.allocation import AllocationMonitor, RiskHistory
+from quant_bench.evaluation.allocation_controls import allocate
+from quant_bench.evaluation.allocation_signals import build
+from quant_bench.evaluation.portfolio import score
+from quant_bench.research.portfolio_risk import ANNUAL_SESSIONS, SHRINKAGE, RiskEstimate, fit_risk
+from quant_bench.walk_forward import aggregate, expand
+
+
+def market(days=95):
+    dates = pd.bdate_range("2024-01-02", periods=days)
+    rng = np.random.default_rng(52)
+    common = rng.normal(0,.01,days)
+    fields = {}
+    for symbol in ("A","B","C","D"):
+        price = 100*np.exp(np.cumsum(common + rng.normal(0,.005,days)))
+        fields[symbol] = pd.DataFrame(dict(open=price,close=price,in_universe=True,volume=100.),index=dates)
+    return pd.concat(fields,names=["symbol","date"]), dates
+
+
+class AllocationTests(unittest.TestCase):
+    def test_trial_applies_each_quarter_allowance_independently(self):
+        from unittest.mock import patch
+        from quant_bench.evaluation.allocation_trial import score_trial
+        task = Task.load("tasks/portfolio/us_1d_hard.yaml")
+        windows = []
+        def evaluate(contract, session, bundle, image, stage, deadline):
+            windows.append(tuple(map(str, contract.validation)))
+            compliant = len(windows) == 1
+            return dict(portfolio_utility=.04 if compliant else 0., raw_utility=.04, risk_qualified=compliant)
+        with patch("quant_bench.evaluation.allocation_trial.score_submission", side_effect=evaluate):
+            out = score_trial(task, None, None, None, float("inf"))
+        self.assertEqual(windows, [("2025-01-01", "2025-03-31"), ("2025-04-01", "2025-06-30")])
+        self.assertAlmostEqual(out["portfolio_utility"], .02)
+        self.assertAlmostEqual(out["raw_utility"], .04)
+
+    def test_catalog_and_equal_weight_wfo(self):
+        paths = sorted(Path("tasks/portfolio").glob("*.yaml"))
+        self.assertEqual(len(paths),12)
+        for path in paths:
+            task = Task.load(path)
+            folds = expand(task)
+            self.assertEqual(len(folds), 3)
+            self.assertEqual(task.primary_metric,"portfolio_utility")
+            rows = [dict(task_id=t.id, status="scored", snapshot_sha256="data", primary_metric=t.primary_metric,
+                         metrics={t.primary_metric:v, "risk_qualified":i!=1}) for i,(t,v) in enumerate(zip(folds,[.04,0.,-.01]))]
+            self.assertAlmostEqual(aggregate(rows)[0]["score"],.01)
+        old = Task.load("examples/portfolio/us_daily_001.yaml")
+        self.assertEqual(old.primary_metric,"sr")
+        self.assertNotIn("allocation_rules",old.public_config())
+
+    def test_shrinkage_agrees_with_dense_matrix_and_preserves_stock_sleeve(self):
+        rng = np.random.default_rng(31)
+        m = rng.normal(0,.01,60)
+        x = m[:,None]*np.array([.8,1.,1.4]) + rng.normal(0,.005,(60,3))
+        names = ["A","B","C"]
+        result = fit_risk(names,np.ones(3,dtype=bool),x,m)
+        beta = (m-m.mean()) @ (x-x.mean(0)) / ((m-m.mean()) @ (m-m.mean()))
+        residuals = x - np.outer(m,beta)
+        target = np.outer(beta,beta)*m.var(ddof=1) + np.diag(residuals.var(0,ddof=1))
+        covariance = (1-SHRINKAGE)*np.cov(x.T) + SHRINKAGE*target
+        w = np.array([.8,.2,0.]); a = w-1/3
+        expected = 100*np.sqrt(ANNUAL_SESSIONS*(a @ covariance @ a))
+        self.assertAlmostEqual(result(dict(zip(names,w))),expected,places=10)
+        self.assertAlmostEqual(RiskEstimate.unpack(result.packet())(dict(zip(names,.4*w))),expected)
+        self.assertAlmostEqual(result(dict.fromkeys(names,1/3)),0)
+        self.assertIsNone(result({}))
+        self.assertAlmostEqual(result.candidate({"A": .6, "B": .4}, {"C": .2}),
+                               result({"A": .48, "B": .32, "C": .2}))
+        with self.assertRaises(ValueError):
+            result({"unknown":1})
+
+    def test_time_consistency_new_entrant_and_pending_exit(self):
+        panel,dates = market()
+        day = dates[-12]
+        panel.loc[("D",slice(None,day)),["open","close"]] = np.nan
+        panel.loc[("A",day),"in_universe"] = False
+        risk = RiskHistory(panel)
+        held = np.array([True,False,False,False])
+        model,_ = risk.model(day,day,held)
+        self.assertEqual(model.benchmark[0],0)
+        self.assertGreater(model({"D":.3}),0.)
+        changed = panel.copy()
+        changed.loc[changed.index.get_level_values("date")>day,"close"] *= 1.7
+        after,_ = RiskHistory(changed).model(day,day,held)
+        self.assertEqual(model.packet(),after.packet())
+        task = Task.load("tasks/portfolio/us_1d_easy.yaml")
+        public = AllocationMonitor(task, panel).constraints(day, {}, {})
+        self.assertEqual(public["market_dates"][-1], str(day.date()))
+        self.assertIsNone(public["annual_volatility"]["D"])
+        self.assertGreater(public["annual_volatility"]["B"], 0)
+        self.assertNotIn("A", public["annual_volatility"])
+
+    def test_actual_fill_risk_and_turnover_limits(self):
+        panel, dates = market()
+        t = Task.load("tasks/portfolio/us_1d_hard.yaml")
+        t.portfolio.max_weight = 1.
+        t.portfolio.max_turnover = 2.
+        start = dates[70]
+        # First decision buys only A. Next decision wants the benchmark, but A is halted.
+        panel.loc[("A",dates[72]),"volume"] = 0.
+        obs = AllocationMonitor(t,panel)
+        def strategy(day,state,rules,signals):
+            return {"A":1.} if day==start else {s:.25 for s in state["weights"]}
+        with tempfile.TemporaryDirectory() as folder:
+            result=score(None,panel,(start,dates[74]),t.portfolio,strategy=strategy,monitor=obs,output=Path(folder))
+            daily = pd.read_parquet(Path(folder)/"allocation-risk.parquet").set_index("execution_date")
+            self.assertGreater(daily.loc[dates[72],"tracking_error_pp"],0.01)
+            self.assertGreater(result["fees"],0)
+        state = dict(weights={"A":.2,"B":.2,"C":0.},cash=.6)
+        rules = dict(max_weight=.5,max_turnover=.1)
+        weights = allocate("rank",str(start),None,state,rules,dict(A=0,B=1,C=2))
+        self.assertAlmostEqual(sum(abs(w-state["weights"][s]) for s,w in weights.items()),.1)
+
+    def test_quarter_gate_cash_and_negative_utility(self):
+        t = Task.load("tasks/portfolio/us_1d_hard.yaml")
+        bars,_ = market()
+        monitor = AllocationMonitor(t,bars)
+        t.allocation_rules.quarterly_allowance = .7
+        monitor.rows = [(1,1.,3.,.5),(2,1.,3.,.2)]
+        legal = monitor.result([100,101,102],None)
+        self.assertTrue(legal["risk_qualified"])
+        monitor.rows.append((3,1.,3.,.001))
+        clipped = monitor.result([100,101,102],None)
+        self.assertFalse(clipped["risk_qualified"])
+        self.assertGreater(clipped["raw_utility"],0)
+        self.assertEqual(clipped["portfolio_utility"],0.)
+        loss = monitor.result([100,99,98],None)
+        self.assertLess(loss["portfolio_utility"],0.)
+        self.assertEqual(loss["portfolio_utility"],loss["raw_utility"])
+        monitor.rows=[(1,0,None,0.)]
+        self.assertEqual(monitor.result([100,100,100],None)["portfolio_utility"],0)
+
+    def test_signal_train_embargo_and_full_tail(self):
+        from types import SimpleNamespace
+        panel,dates=market(190)
+        task=Task.load("tasks/portfolio/us_5d_easy.yaml")
+        task.train=(dates[0].date(),dates[124].date())
+        task.validation=(dates[125].date(),dates[-1].date())
+        session=SimpleNamespace(task=task,history=lambda stage:panel)
+        rng=np.random.default_rng(3)
+        features=pd.DataFrame(rng.normal(size=(len(panel),164)),index=panel.index,columns=[f"x{i}" for i in range(164)])
+        first=build(session,"train",features)
+        self.assertTrue(first.loc[:"2024-03-31"].isna().all().all())
+        day=first.loc["2024-04-01":].index[0]
+        panel.loc[panel.index.get_level_values("date")>=day,"open"] *= 1.1
+        pd.testing.assert_series_equal(first.loc[day],build(session,"train",features).loc[day])
+        out=build(session,"validation",features)
+        self.assertEqual(out.index[-1],dates[-1])
+        self.assertTrue(np.isfinite(out.to_numpy()).all())
+

@@ -318,6 +318,9 @@ class Run:
                     if self.task.version == 1:
                         metrics = score_bundle(self.task, self.session, snapshot, self.research.image, "validation",
                                                120, deadline=deadline)
+                    elif self.task.allocation_rules:
+                        from .evaluation.allocation_trial import score_trial
+                        metrics = score_trial(self.task, self.session, snapshot, self.research.image, deadline)
                     else:
                         metrics = score_submission(self.task, self.session, snapshot, self.research.image, "validation",
                                                    component=component, deadline=deadline)
@@ -416,6 +419,9 @@ class Run:
         if self.task.prediction_level:
             from .evaluation.forecast import rules_digest
             result.update(rules_sha256=rules_digest(self.task), difficulty=self.task.prediction_level)
+        if self.task.allocation_rules:
+            from .evaluation.allocation import rules_digest
+            result.update(rules_sha256=rules_digest(self.task), difficulty=self.task.allocation_rules.difficulty)
         if self.library:
             result.update(library_version=self.library.version, factor_library_rules=self.task.factor_library_rules.model_dump())
         if self.library_batch:

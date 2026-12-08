@@ -1,10 +1,11 @@
 """One causal, isolated strategy interpreter per scored portfolio."""
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 from contextvars import ContextVar
 import json
 from pathlib import Path
 import socket
 import subprocess
+import tempfile
 import time
 
 from quant_bench.contracts import CandidateError
@@ -24,7 +25,8 @@ def remaining(deadline):
 
 
 @contextmanager
-def strategy_process(image, bundle, panel, deadline, step_seconds, *, features=None, fraction_only=False):
+def strategy_process(image, bundle, panel, deadline, step_seconds, *, features=None, fraction_only=False,
+                     allocation_start=None):
     scripts = Path(__file__).parents[1] / "research"
     if legacy_allocation.get():
         driver = (scripts / "_allocate_v1.py").read_text()
@@ -34,9 +36,28 @@ def strategy_process(image, bundle, panel, deadline, step_seconds, *, features=N
     if features is not None:
         visible = visible.join(features.drop(columns=list(FIELDS), errors='ignore'))
     bars = visible.reset_index().sort_values(["date", "symbol"])
-    daily = iter(bars.groupby("date", sort=True))
-    head = next(daily, None)
-    with container(image, remaining(deadline), [(bundle, "/bundle")]) as name:
+    with ExitStack() as stack:
+        mounts = [(bundle, "/bundle")]
+        if allocation_start is not None:
+            import numpy as np
+            import pandas as pd
+            driver = "\n".join((scripts / f).read_text() for f in
+                               ("history.py", "portfolio_risk.py", "portfolio_driver.py"))
+            prior = bars.date < pd.Timestamp(allocation_start)
+            seed = bars.loc[prior].copy()
+            symbols, names = pd.factorize(seed.symbol)
+            dates, days = pd.factorize(seed.date)
+            path = Path(stack.enter_context(tempfile.TemporaryDirectory())) / "history.npz"
+            np.savez(path, symbols=symbols, names=np.asarray(names,dtype=str), dates=dates,
+                     days=days.strftime("%Y-%m-%d").to_numpy(dtype=str),
+                     fields=np.array(FIELDS), values=seed[list(FIELDS)].to_numpy(dtype=float))
+            path.chmod(0o444)
+            mounts.append((path, "/history.npz"))
+            bars = bars.loc[~prior]
+            del seed
+        daily = iter(bars.groupby("date", sort=True))
+        head = next(daily, None)
+        name = stack.enter_context(container(image, remaining(deadline), mounts))
         parent, child = socket.socketpair()
         with parent, child, parent.makefile("rb") as replies:
             proc = subprocess.Popen(["docker", "exec", "-i", name, "python", "-I", "-u", "-c", driver,

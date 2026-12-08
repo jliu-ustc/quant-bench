@@ -37,6 +37,14 @@ def replay_uses_legacy_driver(task, expected):
     sources = _sources(task)
     if _digest(task, sources) == expected:
         return False
+    # Allocation v1 only adds opt-in observation and seed-history paths. Archived
+    # diagnostic tasks never enable either. Accept only their exact source transitions.
+    if sources["portfolio.py"] == "bab6697a72dd311301ffe88462416fbf664665b4e69afca97d92d5e7491dd6d4":
+        sources["portfolio.py"] = "2a2176524c25a8bfbc12b32340a2118cd409f59d8ef8c4e282ae98de6eb0e9d6"
+    if sources.get("strategy.py") == "6288ab66e3bc3aa329377cecff96127783e91ba54a0e0767ce57c6c51c1d66fc":
+        sources["strategy.py"] = "defafeb6e7d292c93debbf7813bd8c2ccd990439c655600aff76b49974549304"
+    if _digest(task, sources) == expected:
+        return False
     fraction = task.diagnosis == "fraction"
     if fraction:
         # The new launcher can run the original, unmodified allocation script.

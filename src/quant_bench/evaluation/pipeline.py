@@ -114,6 +114,12 @@ def score_submission(task, session, root, image, stage, *, component="full", out
     panel = session.history(stage)
     bounds = getattr(task, stage)
     diagnostics, predictions = {}, None
+    monitor = None
+    if task.allocation_rules:
+        from .allocation import AllocationMonitor
+        from .allocation_signals import fixed_signals
+        predictions = fixed_signals(session, stage)
+        monitor = AllocationMonitor(task, panel)
     if task.kind == "end_to_end":
         if component != "portfolio":
             private, diagnostics = private_factors(root / "factors.json", panel, bounds, output, deadline,
@@ -138,9 +144,10 @@ def score_submission(task, session, root, image, stage, *, component="full", out
     features = session.prediction_features(stage) if task.feature_library and task.kind == 'diagnosis' else None
 
     def backtest(bundle, dest=None):
-        with strategy_process(image, bundle, panel, deadline, task.strategy_step_seconds, features=features) as decide:
+        with strategy_process(image, bundle, panel, deadline, task.strategy_step_seconds, features=features,
+                              allocation_start=bounds[0] if monitor else None) as decide:
             return portfolio.score(None, panel, bounds, task.portfolio, session.confirmed_open_halt,
-                                   strategy=decide, signals=predictions, output=dest)
+                                   strategy=decide, signals=predictions, output=dest, monitor=monitor)
 
     result = backtest(root, output)
     if task.diagnosis == "repair" and stage == "test":

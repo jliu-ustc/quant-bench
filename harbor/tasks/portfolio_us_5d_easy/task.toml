@@ -1,0 +1,13 @@
+schema_version = "1.4"
+[task]
+name = "quantbench/portfolio_us_5d_easy"
+version = "1.0.0"
+[metadata]
+quantbench_root = "tasks"
+quantbench_yaml = "portfolio/us_5d_easy.yaml"
+[agent]
+timeout_sec = 9920
+[environment]
+docker_image = "quant-bench-research:2"
+[verifier]
+timeout_sec = 720

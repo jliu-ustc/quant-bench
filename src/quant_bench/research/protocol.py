@@ -169,11 +169,14 @@ def daily_contract(task):
         columns.append("vwap")
     exit_day = task.horizon + 1
     excluded = "two" if exit_day == 2 else str(exit_day)
+    tail = (f"The last {excluded} dates have no realized training label. Portfolio decisions still run daily "
+            "through the final executable holding period." if task.allocation_rules else
+            f"Each evaluation period excludes its last {excluded} decision dates.")
     parts = [task.objective, _MARKET_DATA,
         f"Use run_python up to {task.max_python_calls} times. Read /data/train/{filename} "
         f"with symbol, date, {', '.join(columns)} and y. Missing data are possible. "
         f"y is open(T+{exit_day}) / open(T+1) - 1, the absolute return in decimal units for a decision at close T. "
-        f"Each evaluation period excludes its last {excluded} decision dates. Save files under /work. "
+        f"{tail} Save files under /work. "
         "Each call starts a fresh interpreter. NumPy, pandas, SciPy, scikit-learn, PyTorch, LightGBM, "
         "XGBoost, CVXPY, OSQP, Clarabel and SCS are available offline."]
     if task.prediction_level:
@@ -263,6 +266,20 @@ def daily_contract(task):
             entry = "portfolio/strategy.py" if full else "strategy.py"
             signal = "Today's available model forecasts are passed as a symbol-to-return dict." if full else (
                      "signals is None. Design your own allocation method or derive your own signals.")
+            if task.allocation_rules:
+                signal = (f"signals maps every current member to its fixed full-pool {task.horizon}-session "
+                          f"{task.allocation_rules.signal_model} forecast (decimal return). Daily decisions may select any members and cash earns zero. "
+                          "The signal column in /data/train/bars.csv is out-of-sample after a first-quarter warm-up. "
+                          "constraints['market_dates'] and ['market_returns'] give dated equal-weight market returns. "
+                          "constraints['annual_volatility'] maps each member to its annualized trailing volatility "
+                          "as a decimal, or null when fewer than 20 returns are available. "
+                          "Each quarter scores annualized mean daily net return minus twice annualized sample variance; "
+                          "validation averages two separately initialized quarters and the final averages three quarters.")
+                if task.allocation_rules.difficulty == "hard":
+                    signal += (" Call constraints['estimate_tracking_error'](targets) for the annualized tracking "
+                               "error of the stock sleeve versus the daily equal-weight universe, in percentage points "
+                               "(None for all cash). Actual post-fill positions determine risk. Above-limit points "
+                               "accumulate daily. Exceeding quarterly_allowance caps the quarter's utility at zero.")
             parts += [f"Supply {entry} implementing compute_weights(as_of_date, history, portfolio, constraints, signals=None). "
                       "Return a symbol-to-target-weight dictionary. Omitted symbols target zero. Cash is allowed. "
                       "history is a pandas DataFrame of symbol, ISO date and daily OHLCV through the decision close. "
