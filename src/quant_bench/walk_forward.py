@@ -76,7 +76,8 @@ def aggregate(rows):
                      and type(value) in (int, float) and math.isfinite(value))
             values.append(value if valid else None)
         same_data = len({r.get("snapshot_sha256") for _, r in items}) == 1
-        score = fmean(values) if same_data and None not in values else None
+        same_execution = key != "portfolio_utility" or len({r.get("rules_sha256") for _, r in items}) == 1
+        score = fmean(values) if same_data and same_execution and None not in values else None
         # Retain the original hard rule. Applying a separate penalty per quarter
         # would omit between-quarter instability, even for identical submissions.
         if key == "robust_incremental_ic" and score is not None:

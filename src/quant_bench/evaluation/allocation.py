@@ -15,9 +15,14 @@ def rules_digest(task):
     files = ("evaluation/allocation.py", "evaluation/portfolio.py", "evaluation/strategy.py",
              "evaluation/pipeline.py", "research/portfolio_risk.py", "research/portfolio_driver.py",
              "research/history.py")
+    if task.allocation_rules.rule == "allocation-utility-v2":
+        files += ("evaluation/market_fills.py",)
+    sources = {f: hashlib.sha256((root/f).read_bytes()).hexdigest() for f in files}
+    if task.allocation_rules.rule == "allocation-utility-v1":
+        from .legacy_allocation_hashes import v1_source
+        sources = {f: v1_source(f, digest) for f, digest in sources.items()}
     return fingerprint(dict(rule=task.allocation_rules.model_dump(), trading=task.portfolio.model_dump(),
-                            horizon=task.horizon, signal=signal_version(),
-                            sources={f:hashlib.sha256((root/f).read_bytes()).hexdigest() for f in files}))
+                            horizon=task.horizon, signal=signal_version(), sources=sources))
 
 
 class RiskHistory:

@@ -5,7 +5,8 @@ from contextlib import nullcontext
 import numpy as np
 import pandas as pd
 
-from quant_bench.contracts import CandidateError, MissingCapability
+from quant_bench.contracts import CandidateError, MissingCapability, VolumeLimitedTrading
+from .market_fills import match_open, share_caps
 from .execution import Worker
 from .metrics import performance
 
@@ -58,6 +59,10 @@ def score(source, panel, period, rules, confirm_halt=None, *, strategy=None, sig
     upper = _quote(panel, "limit_up", dates, symbols)
     lower = _quote(panel, "limit_down", dates, symbols)
     limited = (rules.price_limits == "directional") & (_quote(panel, "no_price_limit", dates, symbols, False) != 1)
+    caps = share_caps(panel, dates, symbols, rules) if isinstance(rules, VolumeLimitedTrading) else None
+    slippage = 0.
+    volume_limited_orders = 0
+    execution_ledger = []
 
     cash = rules.initial_cash
     holdings = np.zeros(len(symbols))  # Market values at the last close.
@@ -125,6 +130,8 @@ def score(source, panel, period, rules, confirm_halt=None, *, strategy=None, sig
             upper_applies = limited[i] & np.isfinite(upper[i]) & (upper[i] > 0)
             lower_applies = limited[i] & np.isfinite(lower[i]) & (lower[i] > 0)
             needs_raw = ((delta > 0) & upper_applies) | ((delta < 0) & lower_applies)
+            if caps is not None:
+                needs_raw = wants_trade
             tradable = valid_open & (~needs_raw | (np.isfinite(raw_open[i]) & (raw_open[i] > 0)))
             for j in np.flatnonzero(wants_trade & ~tradable & ~halted[i] & ~exit_order):
                 if not (confirm_halt and confirm_halt(symbols[j], following, bool(missing[i, j]))):
@@ -134,12 +141,25 @@ def score(source, panel, period, rules, confirm_halt=None, *, strategy=None, sig
             at_lower = lower_applies & (raw_open[i] <= lower[i] + PRICE_LIMIT_ATOL)
             sells = np.where(tradable & wants_trade & ~at_lower, np.maximum(-delta, 0), 0)
             buys = np.where(tradable & wants_trade & ~at_upper, np.maximum(delta, 0), 0)
-            cash += sells.sum() * (1 - rules.sell_fee)
-            cost = buys.sum() * (1 + rules.buy_fee)
-            if cost > cash:
-                buys *= cash / cost
-            cash = max(0.0, cash - buys.sum() * (1 + rules.buy_fee))
-            holdings = np.maximum(0.0, holdings + buys - sells)
+            if caps is None:
+                cash += sells.sum() * (1 - rules.sell_fee)
+                cost = buys.sum() * (1 + rules.buy_fee)
+                if cost > cash:
+                    buys *= cash / cost
+                cash = max(0.0, cash - buys.sum() * (1 + rules.buy_fee))
+                holdings = np.maximum(0.0, holdings + buys - sells)
+            else:
+                executed = match_open(cash, buys, sells, raw_open[i], caps[i],
+                                      np.where(upper_applies, upper[i], np.inf),
+                                      np.where(lower_applies, lower[i], 0.), rules)
+                cash, buys, sells = executed.cash, executed.buy_value, executed.sell_value
+                holdings = np.maximum(0., holdings + executed.position_change)
+                slippage += executed.slippage.sum()
+                volume_limited_orders += int(executed.limited.sum())
+                if output is not None:
+                    for j in np.flatnonzero(wants_trade):
+                        execution_ledger.append((following, symbols[j], raw_open[i,j], caps[i,j],
+                                                 executed.fill_price[j], executed.slippage[j], executed.limited[j]))
             if monitor is not None:
                 monitor.observe(day, following, holdings, cash)
 
@@ -162,13 +182,20 @@ def score(source, panel, period, rules, confirm_halt=None, *, strategy=None, sig
     # Rebase daily P&L on execution opens; fees at an open belong to the new position.
     result = performance([rules.initial_cash, *open_navs[1:], nav[-1]], turnover)
     result["fees"] = float(fees)
+    if caps is not None:
+        result.update(slippage_cost=float(slippage), volume_limited_orders=volume_limited_orders)
     if monitor is not None:
         result.update(monitor.result([rules.initial_cash, *open_navs[1:], nav[-1]], output))
     if membership is not None:
         result["unliquidated_exits"] = {symbols[j]: float(holdings[j])
                                         for j in np.flatnonzero(~membership[-1] & (holdings > 0))}
     if output is not None:
-        pd.DataFrame(ledger, columns=["date", "execution_date", "symbol", "previous_weight",
-                     "target_weight", "buy", "sell", "open_nav"]).to_parquet(output / "trades.parquet", index=False)
+        trades = pd.DataFrame(ledger, columns=["date", "execution_date", "symbol", "previous_weight",
+                              "target_weight", "buy", "sell", "open_nav"])
+        if caps is not None:
+            details = pd.DataFrame(execution_ledger, columns=["execution_date", "symbol", "raw_open",
+                                   "volume_cap_shares", "raw_fill_price", "slippage_cost", "volume_limited"])
+            trades = trades.merge(details, how="left", on=["execution_date", "symbol"], validate="one_to_one")
+        trades.to_parquet(output / "trades.parquet", index=False)
         pd.DataFrame({"date": dates[1:], "nav": [*open_navs, nav[-1]]}).to_parquet(output / "nav.parquet", index=False)
     return result

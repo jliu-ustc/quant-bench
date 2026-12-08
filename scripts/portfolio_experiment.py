@@ -77,7 +77,12 @@ def native(task, history, panel, bounds, signals, method, halt, *, seed=None, gr
 def development(args, store):
     market = args.market
     stats, records, choices = [], [], {}
-    task = task_for(market, 1, "hard", 1)
+    # Reproduce the published signal selection and risk limits. Only execution
+    # changed in v2; the definitions of the 12 benchmark questions stay fixed.
+    def calibration_task(horizon):
+        return task_for(market, horizon, "hard", 1).with_v1_allocation_execution()
+
+    task = calibration_task(1)
     features = archive_features(args, task, store, task.validation[1])
     source = session_for(task, store)
     panel = source.history("validation")
@@ -110,7 +115,7 @@ def development(args, store):
         return signals, strong, frame.mean()
 
     for h in (1,5):
-        task = task_for(market,h,"hard",1)
+        task = calibration_task(h)
         # The screening policy precedes calibration and is independent of published limits.
         task.portfolio.max_turnover = 0.20
         task.allocation_rules.signal_model = "ridge"
@@ -131,7 +136,7 @@ def development(args, store):
     turnover = round(float(np.clip(np.median([r["turnover"] for r in records]), 0.05, 0.40)),3)
     daily = []
     for h in (1,5):
-        task = task_for(market,h,"hard",1)
+        task = calibration_task(h)
         task.portfolio.max_turnover = turnover
         task.allocation_rules.signal_model = choices[str(h)]
         ses = session_for(task,store)

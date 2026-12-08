@@ -36,6 +36,8 @@ def load_grading_task(task_path, frozen):
         if len(matches) != 1:
             raise ValueError("frozen walk-forward task does not match base task")
         task = matches[0]
+    if (contract.get("allocation_rules") or {}).get("rule") == "allocation-utility-v1":
+        task = task.with_v1_allocation_execution()
     # Restore historical research budgets only. Grading windows and rules are unchanged.
     if task.version == 2 and not task.prediction_level:
         if task.timeout_seconds == 8000 and contract.get("timeout_seconds") == 5000:

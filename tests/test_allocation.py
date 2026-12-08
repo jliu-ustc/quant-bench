@@ -21,7 +21,7 @@ def market(days=95):
     fields = {}
     for symbol in ("A","B","C","D"):
         price = 100*np.exp(np.cumsum(common + rng.normal(0,.005,days)))
-        fields[symbol] = pd.DataFrame(dict(open=price,close=price,in_universe=True,volume=100.),index=dates)
+        fields[symbol] = pd.DataFrame(dict(open=price,raw_open=price,close=price,in_universe=True,volume=1e8),index=dates)
     return pd.concat(fields,names=["symbol","date"]), dates
 
 

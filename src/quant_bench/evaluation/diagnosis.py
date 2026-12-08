@@ -16,7 +16,10 @@ def _sources(task):
             paths += ["audit_scenarios.py", "metrics.py"]
     else:
         paths = ["fraction.py", "strategy.py", "../research/allocate.py", "../research/history.py", "metrics.py"]
-    return {p: hashlib.sha256((here / p).read_bytes()).hexdigest() for p in paths + ["portfolio.py"]}
+    from .legacy_allocation_hashes import v1_source
+    sources = {p: hashlib.sha256((here / p).read_bytes()).hexdigest() for p in paths + ["portfolio.py"]}
+    sources["portfolio.py"] = v1_source("evaluation/portfolio.py", sources["portfolio.py"])
+    return sources
 
 
 def _digest(task, sources):

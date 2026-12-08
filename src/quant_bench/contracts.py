@@ -61,6 +61,12 @@ class Trading(Strict):
     sell_fee: float = Field(ge=0, lt=1)
 
 
+class VolumeLimitedTrading(Trading):
+    slippage_bps: float = Field(ge=0, lt=10000)
+    volume_lookback: int = Field(strict=True, ge=1)
+    max_volume_fraction: float = Field(gt=0, le=1)
+
+
 class PriceAdjustment(Strict):
     research: Literal["hfq"]
     execution: Literal["none", "hfq"] | None = None
@@ -114,7 +120,7 @@ class RepairRules(Strict):
 
 
 class AllocationRules(Strict):
-    rule: Literal["allocation-utility-v1"]
+    rule: Literal["allocation-utility-v1", "allocation-utility-v2"]
     difficulty: Literal["easy", "medium", "hard"]
     signal_model: Literal["ridge", "lightgbm"] = "ridge"
     tracking_limit_pp: float | None = Field(default=None, gt=0)
@@ -164,7 +170,7 @@ class Task(Strict):
     max_python_calls: int | None = Field(default=None, strict=True, ge=1)
     timeout_seconds: int = Field(gt=0)
     python_call_timeout_seconds: int | None = Field(default=None, strict=True, gt=0)
-    portfolio: Trading | None = None
+    portfolio: VolumeLimitedTrading | Trading | None = None
 
     research_sources: tuple[Literal["arxiv", "openreview", "github",
                                     "akshare_news", "akshare_reports", "cninfo_announcements", "alternative_news_cctv"], ...] = ()
@@ -296,6 +302,9 @@ class Task(Strict):
     @model_validator(mode="after")
     def consistent(self):
         rules = self.mining_rules
+        volume_limited = self.allocation_rules is not None and self.allocation_rules.rule == "allocation-utility-v2"
+        if volume_limited != isinstance(self.portfolio, VolumeLimitedTrading):
+            raise ValueError("allocation-utility-v2 requires explicit slippage and volume limits")
         if self.python_call_timeout_seconds is not None and self.version == 1 and self.kind != "prediction":
             raise ValueError("python_call_timeout_seconds requires run_python")
         if self.walk_forward_fold:
@@ -433,6 +442,15 @@ class Task(Strict):
                 elif self.factor_library_scope is None:
                     self.factor_library_scope = "research"
         return self
+
+    def with_v1_allocation_execution(self):
+        """Retain the published calibration and allow exact replay of the pre-slippage edition."""
+        if not self.allocation_rules or self.allocation_rules.rule != "allocation-utility-v2":
+            return self
+        config = self.model_dump()
+        config["allocation_rules"]["rule"] = "allocation-utility-v1"
+        config["portfolio"] = self.portfolio.model_dump(include=set(Trading.model_fields))
+        return type(self).model_validate(config)
 
     @classmethod
     def load(cls, path, *, frozen_library=None):

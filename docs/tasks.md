@@ -41,7 +41,7 @@
 
 **模型开发**把 `predict.py` 及必要文件存入 `submission/`。训练表为 `/data/train/bars.csv` 或 `/data/train/features.csv`。推理时调用 `predict(history, as_of, symbols)`，返回每只股票的有限小数收益。训练目标可自选，评分标签为 `open(T+h+1) / open(T+1) - 1`。旧题 h=1，[分级预测](gpu-prediction.md) 支持 h=1 或 5。两次开盘价都用后复权口径。报告包括 RankIC、RankICIR、MSE（bp²）和 RMSE（bp）。原始 MSE 保留在 JSON 中，显示值为原值乘以一亿，RMSE 为原值开方后乘以一万。预测记录保存在 `signals.parquet`，包含 `date, symbol, pred_return`。
 
-**组合优化**提交 `strategy.py` 及所需文件。正式分级题使用 `allocation_rules.rule: allocation-utility-v1`，按日提供全池预测，允许自行计算信号、训练模型或直接优化权重。高级题须同时配置每日跟踪误差上限与季度累计额度。[分级组合接口与评分](portfolio.md)
+**组合优化**提交 `strategy.py` 及所需文件。正式分级题使用 `allocation_rules.rule: allocation-utility-v2`，在 `portfolio` 中显式指定 `slippage_bps`、`volume_lookback` 和 `max_volume_fraction`。题目按日提供全池预测，允许自行计算信号、训练模型或直接优化权重。高级题须同时配置每日跟踪误差上限与季度累计额度。[分级组合接口与评分](portfolio.md)
 
 ```python
 def compute_weights(as_of_date, history, portfolio, constraints, signals=None):

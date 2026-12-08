@@ -12,7 +12,7 @@ horizon: 1
 adjustment: {research: hfq}
 research_sources: []
 allocation_rules:
-  rule: allocation-utility-v1
+  rule: allocation-utility-v2
   difficulty: hard
   tracking_limit_pp: 6.394
   quarterly_allowance: 24.567
@@ -23,3 +23,6 @@ portfolio:
   max_turnover: 0.4
   buy_fee: 0.0005
   sell_fee: 0.0015
+  slippage_bps: 5
+  volume_lookback: 20
+  max_volume_fraction: 0.025

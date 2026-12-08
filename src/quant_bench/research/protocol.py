@@ -275,6 +275,13 @@ def daily_contract(task):
                           "as a decimal, or null when fewer than 20 returns are available. "
                           "Each quarter scores annualized mean daily net return minus twice annualized sample variance; "
                           "validation averages two separately initialized quarters and the final averages three quarters.")
+                if task.allocation_rules.rule == "allocation-utility-v2":
+                    trading = task.portfolio
+                    signal += (f" Per symbol and execution open, fills are capped at {trading.max_volume_fraction:.2%}"
+                               f" of average raw share volume over the previous {trading.volume_lookback} sessions."
+                               " Confirmed halts count as zero. Missing observations are omitted; no history means no fill."
+                               f" Slippage is {trading.slippage_bps:g} basis points per side, bounded by exchange price limits."
+                               " Fees apply to executed notional. Unfilled discretionary orders expire; forced exits retry.")
                 if task.allocation_rules.difficulty == "hard":
                     signal += (" Call constraints['estimate_tracking_error'](targets) for the annualized tracking "
                                "error of the stock sleeve versus the daily equal-weight universe, in percentage points "
