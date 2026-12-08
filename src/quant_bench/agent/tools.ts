@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import path from "node:path";
+import { apiContextWindow } from "./model_window.mjs";
 
 function visible(content:any) {
   return typeof content === "string" ? content : content.filter((p:any)=>p.type==="text").map((p:any)=>p.text).join("\n");
@@ -34,7 +35,15 @@ export default async function install(pi:any, settings:{client:string[], dialogu
     client.stdin.on("error",closed);
   });
   const tools = await catalog;
-  pi.on("session_start",()=>pi.setActiveTools(tools.map(t=>t.name)));
+  pi.on("session_start",async (_:any, ctx:any)=>{
+    pi.setActiveTools(tools.map(t=>t.name));
+    if (settings.dataelf || !ctx.model) return;
+    const window = await apiContextWindow(ctx.model, ctx.modelRegistry);
+    // Only update this process's active model. setModel also writes the user's default model.
+    if (window !== undefined) ctx.model.contextWindow = window;
+    appendFileSync(settings.dialogue, JSON.stringify({kind:"pi_context_window",
+      source:window === undefined ? "fallback" : "api", context_window:ctx.model.contextWindow})+"\n");
+  });
   pi.on("session_shutdown",()=>{client.stdin.end()});
   pi.on("agent_start",(_:any,ctx:any)=>{
     record("system",ctx.getSystemPrompt());

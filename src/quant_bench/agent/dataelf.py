@@ -14,7 +14,11 @@ def forward_dialogue(stream, report):
             return
         item = json.loads(line)
         kind = item.get("kind")
-        if kind in ("pi_request_budget", "pi_response_usage"):
+        if kind == "pi_context_window":
+            window = item.get("context_window")
+            if type(window) is int and window > 0 and item.get("source") in ("api", "fallback"):
+                report.event(kind, context_window=window, source=item["source"])
+        elif kind in ("pi_request_budget", "pi_response_usage"):
             fields = ("request", "context_window", "model_limit", "request_limit") if kind == "pi_request_budget" else (
                 "request", "input", "output", "cache_read", "cache_write", "reasoning", "total")
             numeric = {key: item[key] for key in fields if type(item.get(key)) is int and item[key] >= 0}

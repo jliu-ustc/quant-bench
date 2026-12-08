@@ -129,7 +129,10 @@ class NativeHarnessTests(unittest.TestCase):
                 pass
 
             def do_GET(self):
-                body = json.dumps({"data":[{"id":"deepseek-v4-flash","object":"model"}]}).encode()
+                models = [{"id":"deepseek-v4-flash","object":"model","max_model_len":999999}]
+                if direct and self.headers.get("Authorization") == "Bearer test-credential-748":
+                    models.append({"id":"bench-smoke","max_model_len":65536})
+                body = json.dumps({"data":models}).encode()
                 self.send_response(200)
                 self.send_header("Content-Type","application/json")
                 self.send_header("Content-Length",str(len(body)))
@@ -246,7 +249,11 @@ class NativeHarnessTests(unittest.TestCase):
                 self.assertEqual(len(limits), len(requests))
                 self.assertEqual([e["request_limit"] for e in limits],
                                  [r.get("max_completion_tokens",r.get("max_tokens")) for r in requests])
-                self.assertTrue(all(e["context_window"] == (1048576 if direct else 128000) for e in limits))
+                window = 65536 if direct else 128000
+                selection = [e for e in trace if e["event"] == "pi_context_window"]
+                self.assertEqual([(e["source"], e["context_window"]) for e in selection],
+                                 [("api" if direct else "fallback", window)])
+                self.assertTrue(all(e["context_window"] == window for e in limits))
                 replies = [e for e in trace if e["event"] == "pi_response_usage"]
                 self.assertEqual(len(replies), len(requests))
             self.assertEqual([e["tool"] for e in trace if e["event"]=="tool_call"],[n for n,_ in calls])

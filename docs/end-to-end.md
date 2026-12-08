@@ -8,7 +8,7 @@
 | 中级 | Alpha158 全部列 | 自行构造因子、训练模型、实现配仓 |
 | 高级 | 六列基础行情 | 自行完成特征工程、训练与配仓 |
 
-Pi 的基准配置使用 256K 上下文窗口（`harnesses.pi.context_window: 262144`），单次最多生成 32,768 个词元（`max_tokens`）。更换模型时，该窗口应小于或等于服务端支持的总长度。长轨迹中可按请求序号关联 `events.jsonl` 的 `pi_request_budget` 与 `pi_response_usage`，查看实际发送的额度和回复用量。压缩开始和结束由 `pi_compaction_start`、`pi_compaction_end` 记录，结束事件给出压缩是否成功及 Pi 是否设置自动重试。
+Pi 启动时从当前模型服务查询其总上下文窗口。服务未公布、查询失败或协议不支持时，使用 `harnesses.pi.context_window`（默认 262,144）；该字段为空时沿用 Pi 模型注册表的值。单次输出由 `max_tokens` 单独设置。启动事件 `pi_context_window` 记录实际窗口和来源（`api` 或 `fallback`）。长轨迹中可按请求序号关联 `events.jsonl` 的 `pi_request_budget` 与 `pi_response_usage`，查看实际发送的额度和回复用量。压缩开始和结束由 `pi_compaction_start`、`pi_compaction_end` 记录，结束事件给出压缩是否成功及 Pi 是否设置自动重试。
 
 完整提交包括 `factors.json`、`model/predict.py` 及其所需的模型文件、`portfolio/strategy.py`。因子由表达式引擎求值。每天收盘后，`predict(history, as_of, symbols)` 获得最近 60 个交易日内当时可见的成分股记录，以及与训练口径相同的输入列和提交的因子列。返回当日每只成分股的有限预测收益。组合函数 `compute_weights(as_of_date, history, portfolio, constraints, signals)` 接收逐股预测，返回下次开盘的目标权重。配仓历史从首个决策日前最多 59 个交易日开始，之后逐日追加。两种期限都可每日调仓。
 
