@@ -45,6 +45,25 @@ class CallTraceTests(unittest.TestCase):
             events = [json.loads(line) for line in (run.report.path / "events.jsonl").read_text().splitlines()]
             self.assertEqual([e["status"] for e in events if e["event"] == "tool_result"], ["ok"])
 
+    def test_pi_compaction_outcome_and_retry(self):
+        events = [
+            {"type": "compaction_start", "reason": "threshold"},
+            {"type": "compaction_end", "reason": "threshold", "result": {"summary": "private-text"}, "willRetry": False},
+            {"type": "compaction_end", "reason": "overflow", "errorMessage": "private-text", "willRetry": False},
+            {"type": "compaction_end", "reason": "overflow", "result": {}, "willRetry": True},
+        ]
+        with tempfile.TemporaryDirectory() as root:
+            run = Run(sample("factor"), TestSkill(), root)
+            log = Path(root) / "pi_events.jsonl"
+            log.write_text("\n".join(map(json.dumps, events)))
+            self.assertEqual(read_pi_log(log, run.report), [])
+            raw = (run.report.path / "events.jsonl").read_text()
+            self.assertNotIn("private-text", raw)
+            recorded = [e for e in map(json.loads, raw.splitlines()) if e["event"].startswith("pi_compaction")]
+            self.assertEqual([e["reason"] for e in recorded], ["threshold", "threshold", "overflow", "overflow"])
+            self.assertEqual([(e["completed"], e["will_retry"]) for e in recorded[1:]],
+                             [(True, False), (False, False), (True, True)])
+
     def test_pi_validation_failure_before_dispatch(self):
         args = {"column": "private-value"}
         identity = {"toolCallId": "pi-call", "toolName": "aggregate_result"}

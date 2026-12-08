@@ -37,6 +37,16 @@ def read_pi_log(path, report):
             if not isinstance(event, dict):
                 continue
             kind = event.get("type")
+            if kind in {"compaction_start", "compaction_end"}:
+                fields = {"pi_event_index": index}
+                if event.get("reason") in ("threshold", "overflow", "manual"):
+                    fields["reason"] = event["reason"]
+                if kind == "compaction_end":
+                    fields["completed"] = isinstance(event.get("result"), dict)
+                    if type(event.get("willRetry")) is bool:
+                        fields["will_retry"] = event["willRetry"]
+                report.event(f"pi_{kind}", **fields)
+                continue
             if kind == "message_end":
                 msg = event.get("message", {})
                 if msg.get("role") == "assistant":

@@ -41,6 +41,7 @@ harnesses:
     # api: openai-completions
   pi:
     <<: *pi_model
+    context_window: 262144    # Pi benchmark default (256K tokens). Lower this for smaller models.
   deepseekharness:
     model: deepseek-v4-flash
     api_key: ${DEEPSEEK_API_KEY}  # Or put the key directly in private run.yaml.
