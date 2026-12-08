@@ -32,6 +32,7 @@ harnesses:
   #   env:
   #     MY_AGENT_MODE: benchmark
   dataelf: &pi_model
+    max_tokens: 32768
     model: ""                 # Required, e.g. provider/model from Pi's configured models.
     # For a gateway configured entirely here, set base_url and api_key together.
     # base_url: https://your-gateway.example/v1
@@ -39,7 +40,6 @@ harnesses:
     # api: openai-completions
   pi:
     <<: *pi_model
-    max_tokens: null          # Per response. Use e.g. 16384, or null to inherit Pi's model setting.
   deepseekharness:
     model: deepseek-v4-flash
     api_key: ${DEEPSEEK_API_KEY}  # Or put the key directly in private run.yaml.
