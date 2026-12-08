@@ -4,7 +4,9 @@ English · [简体中文](README.md)
 
 Quant Bench evaluates research agents on Chinese and US equities. Harbor launches each native agent. Quant Bench supplies a scoped MCP session, a private Python workspace and a verifier. Agents can validate their work or freeze a submission directly.
 
-The benchmark in `tasks/` contains 54 graded tasks, with 18 per difficulty level. These include 12 factor discovery tasks, [12 return forecasting tasks](docs/gpu-prediction.md), [12 portfolio construction tasks](docs/portfolio.md) and 18 blind strategy audits. The 14 tasks in [examples](examples/README.md) support demos, regression tests and historical replay.
+The benchmark in `tasks/` contains 66 graded tasks, with 22 per difficulty level. These include [12 factor discovery tasks](docs/factor-mining.md), [12 return forecasting tasks](docs/gpu-prediction.md), [12 portfolio construction tasks](docs/portfolio.md), [18 blind strategy audits](docs/audit-levels.md) and [12 end-to-end research tasks](docs/end-to-end.md). The 14 tasks in [examples](examples/README.md) support demos, regression tests and historical replay.
+
+The demos cover research, submission, hidden scoring and replay of frozen submissions. Testing how well the difficulty levels separate model performance and comparing models at scale are planned for a later stage.
 
 | Task | Submission | Primary metric |
 | --- | --- | --- |
@@ -12,7 +14,7 @@ The benchmark in `tasks/` contains 54 graded tasks, with 18 per difficulty level
 | Return prediction | Inference code and fitted assets | Mean daily RankIC |
 | Portfolio construction | Daily target weights and a discretionary cash position | Mean quarterly net mean–variance utility, with a realized-holdings risk constraint on hard tasks |
 | Strategy diagnosis | Verdict, reproducer and repaired code or a rebalancing fraction | Audit score or median paired change in net Sharpe. Legacy tasks retain their metrics. |
-| End-to-end research | Private factors, model and strategy | Net Sharpe |
+| End-to-end research | Private factors, model and strategy | Net mean–variance utility of the full strategy, averaged equally across the three hidden quarters |
 
 The [18-task audit matrix](docs/audit-levels.md) covers three difficulty levels with two clean controls per level. Run `python tests/harbor_matrix.py audit-fixture-18 --audit-18` to exercise it without paid model calls.
 
