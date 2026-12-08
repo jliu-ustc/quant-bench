@@ -6,8 +6,6 @@ Quant Bench 用中美股票日线评测智能体的投研能力。每场由 Harb
 
 正式题库位于 `tasks/`，共 66 道分级题，初、中、高各 22 道，包含 [12 道因子挖掘](docs/factor-mining.md)、[12 道收益预测](docs/gpu-prediction.md)、[12 道组合优化](docs/portfolio.md)、[18 道策略盲诊](docs/audit-levels.md)和 [12 道端到端研究](docs/end-to-end.md)。另有 [14 道示例](examples/README.md)用于演示、回归和历史复评。
 
-当前阶段已跑通从研究、提交到隐藏评分和冻结复评的流程。题目难度区分度和多模型大规模对比留待后续实验验证。
-
 | 任务 | 提交内容 | 主指标 |
 | --- | --- | --- |
 | 因子挖掘 | 一个 Qlib 表达式 | 按难度采用 RankIC、增量 IC 或稳健增量 IC |

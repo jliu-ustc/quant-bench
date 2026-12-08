@@ -6,8 +6,6 @@ Quant Bench evaluates research agents on Chinese and US equities. Harbor launche
 
 The benchmark in `tasks/` contains 66 graded tasks, with 22 per difficulty level. These include [12 factor discovery tasks](docs/factor-mining.md), [12 return forecasting tasks](docs/gpu-prediction.md), [12 portfolio construction tasks](docs/portfolio.md), [18 blind strategy audits](docs/audit-levels.md) and [12 end-to-end research tasks](docs/end-to-end.md). The 14 tasks in [examples](examples/README.md) support demos, regression tests and historical replay.
 
-The demos cover research, submission, hidden scoring and replay of frozen submissions. Testing how well the difficulty levels separate model performance and comparing models at scale are planned for a later stage.
-
 | Task | Submission | Primary metric |
 | --- | --- | --- |
 | Factor discovery | One Qlib expression | RankIC, incremental IC or robust incremental IC |
