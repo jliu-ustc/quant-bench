@@ -78,7 +78,7 @@ gpu:
       runtime_note: 'GPU image includes NumPy, pandas and the CUDA driver. PyTorch is unavailable on this image.'
       id_is_name: true
       root: runs/gpu-jobs
-      storage_uri: gpfs://gpfs1/PROJECT/quant-bench-refactor/runs/gpu-jobs
+      storage_uri: gpfs://gpfs1/PROJECT/quant-bench/runs/gpu-jobs
       params:
         namespace: ailab-safeshared
         charged_group: safeshared_gpu
