@@ -1,5 +1,6 @@
 """Graded end-to-end research. Execution dates and realized-label dates are separate clocks."""
 import copy
+from contextvars import ContextVar
 import fcntl
 import hashlib
 import json
@@ -25,17 +26,25 @@ from .prediction import prediction_metrics
 from .strategy import remaining, strategy_process
 
 
-def rules_digest(task):
+strict_replays = ContextVar("strict_end_to_end_replays", default=False)
+
+
+def rules_digest(task, *, archived=False):
     root = Path(__file__).parents[1]
     files = ("evaluation/end_to_end.py", "evaluation/pipeline.py", "evaluation/prediction.py",
              "evaluation/portfolio.py", "evaluation/strategy.py", "evaluation/market_fills.py",
              "evaluation/allocation_controls.py", "evaluation/library_metrics.py",
              "research/history.py", "research/infer.py", "research/allocate.py")
+    sources = {f:hashlib.sha256((root/f).read_bytes()).hexdigest() for f in files}
+    if archived:
+        from .legacy_end_to_end_hash import previous_source
+        key = "evaluation/end_to_end.py"
+        sources[key] = previous_source(sources[key])
     return fingerprint(dict(version=task.evaluator_version, level=task.end_to_end_level,
                             market=task.market, horizon=task.horizon, reference=signal_version(),
                             trading=task.portfolio.model_dump(),
                             library=task.feature_library.digest if task.feature_library else None,
-                            sources={f:hashlib.sha256((root/f).read_bytes()).hexdigest() for f in files}))
+                            sources=sources))
 
 
 def inputs(session, stage):
@@ -145,6 +154,15 @@ def reference(session, stage):
     return fixed_signals(view,stage)
 
 
+def replacement_score(allocator, common):
+    try:
+        return allocator(common)
+    except CandidateError as exc:
+        if strict_replays.get():
+            raise
+        return {"status":"invalid_candidate", "portfolio_utility":None, "error":str(exc)}
+
+
 def score_submission(task, session, root, image, stage, *, component="full", output=None, deadline=None):
     if not task.end_to_end_level:
         return pipeline.score_submission(task,session,root,image,stage,component=component,
@@ -194,7 +212,7 @@ def score_submission(task, session, root, image, stage, *, component="full", out
         common = reference(session,stage)
         replays = {"reference_reference":fixed("rank",common),
                    "candidate_reference":fixed("rank",pred),
-                   "reference_candidate":candidate(common), "candidate_candidate":actual.copy()}
+                   "reference_candidate":replacement_score(candidate,common), "candidate_candidate":actual.copy()}
         actual["replays"] = replays
         benchmark = fixed("equal",common)
         actual["equal_weight_return"] = benchmark["net_return"]

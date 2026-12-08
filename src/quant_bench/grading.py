@@ -84,10 +84,13 @@ def grade_run(task, frozen, output, market, *, snapshot_store=None):
                 (field == "diagnosis_rules" and task.diagnosis == "repair"
                  and raw.get("evaluator") == "diagnosis-daily-3-hfq")):
             current.pop(field, None)
+    old_end_to_end = False
     if task.end_to_end_level:
         from .evaluation.end_to_end import rules_digest
         if raw.get("rules_sha256") != rules_digest(task):
-            raise ValueError("end-to-end rules differ from frozen run")
+            old_end_to_end = raw.get("rules_sha256") == rules_digest(task,archived=True)
+            if not old_end_to_end:
+                raise ValueError("end-to-end rules differ from frozen run")
     if task.allocation_rules:
         from .evaluation.allocation import rules_digest
         if raw.get("rules_sha256") != rules_digest(task):
@@ -215,10 +218,13 @@ def grade_run(task, frozen, output, market, *, snapshot_store=None):
             from .evaluation.factor import legacy_parser
             from .evaluation.strategy import legacy_allocation
             parser_token = legacy_parser.set(old_parser)
+            from .evaluation.end_to_end import strict_replays
+            replay_token = strict_replays.set(old_end_to_end)
             driver_token = legacy_allocation.set(old_driver)
             try:
                 run.grade_final(result, submission_root=frozen)
             finally:
+                strict_replays.reset(replay_token)
                 legacy_allocation.reset(driver_token)
                 legacy_parser.reset(parser_token)
             for name in ("signals.parquet", "factors.parquet", "trades.parquet", "nav.parquet", "allocation-risk.parquet"):
