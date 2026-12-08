@@ -50,7 +50,7 @@ def summarize(folder):
                         execution = {}
                         if "slippage_cost" in metrics:
                             fills = trades.loc[(trades.buy + trades.sell) > 0]
-                            shares = (fills.buy + fills.sell) / fills.raw_fill_price
+                            shares = (fills.buy + fills.sell) / fills.raw_fill_price.astype(float)
                             slip = (shares * (fills.raw_fill_price - fills.raw_open).abs()).sum()
                             count = int(trades.volume_limited.eq(True).sum())
                             if (not np.isfinite(shares).all() or not (shares <= fills.volume_cap_shares + 1e-7).all()
