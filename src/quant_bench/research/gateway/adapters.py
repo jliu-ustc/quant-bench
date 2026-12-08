@@ -14,7 +14,7 @@ from urllib.parse import quote
 
 import requests
 
-from quant_bench.data.akshare_skill import data_proxy_env
+from quant_bench.data.market.akshare import data_proxy_env
 from quant_bench.data.research_material import RETRY_DELAYS, RETRY_STATUSES, child_env, retrieve
 
 

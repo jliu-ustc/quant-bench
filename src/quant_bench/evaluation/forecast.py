@@ -7,7 +7,7 @@ import pandas as pd
 
 from ..contracts import CandidateError
 from ..data.session import member_rows
-from ..research.ridge_template import fit
+from quant_bench.templates.ridge_template import fit
 from ..report import fingerprint
 from .metrics import open_to_open_returns, member_values
 
@@ -24,8 +24,8 @@ def cohort(symbol):
 def rules_digest(task):
     root = Path(__file__).parents[1]
     files = ("evaluation/forecast.py", "evaluation/prediction.py", "evaluation/alpha158.py",
-             "evaluation/factor.py", "evaluation/metrics.py", "research/ridge_template.py",
-             "research/infer.py", "research/history.py", "data/session.py")
+             "evaluation/factor.py", "evaluation/metrics.py", "templates/ridge_template.py",
+             "evaluation/drivers/infer.py", "evaluation/drivers/history.py", "data/session.py")
     return fingerprint(dict(level=task.prediction_level, horizon=task.horizon,
                             library=task.feature_library.digest,
                             sources=[(root / f).read_text() for f in files]))

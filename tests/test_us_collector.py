@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from quant_bench.data.market import us_collector as us
+from quant_bench.data.market import us as us
 
 
 class Fixture:
@@ -28,6 +28,23 @@ class Fixture:
 class USCollectorTest(unittest.TestCase):
     def setUp(self):
         self.days = pd.date_range("2024-07-01", "2024-07-05", freq="B").drop(pd.Timestamp("2024-07-04"))
+
+    def test_external_membership_beyond_bundled_dates(self):
+        days = pd.bdate_range("2017-01-03", periods=3)
+        with tempfile.TemporaryDirectory() as tmp:
+            csv = Path(tmp)/"members.csv"
+            header = "symbol,start_date,end_date\n"
+            csv.write_text(header+"abc,2017-01-01,2017-01-04\nXYZ,2017-01-05,2017-02-01\n")
+            spans = us.resolve_universe(csv, days)
+            self.assertEqual(spans.symbol.tolist(), ["ABC","XYZ"])
+            self.assertEqual(spans.iloc[0].start_date, days[0])
+            self.assertEqual(spans.iloc[-1].end_date, days[-1])
+            csv.write_text(header+"ABC,2017-01-01,2017-01-03\n")
+            with self.assertRaisesRegex(ValueError, "without constituents"):
+                us.resolve_universe(csv,days)
+            csv.write_text(header+"ABC,2017-01-01,2017-01-04\nABC,2017-01-04,2017-02-01\n")
+            with self.assertRaisesRegex(ValueError, "overlapping"):
+                us.resolve_universe(csv,days)
 
     def test_membership_follows_effective_sessions(self):
         days = pd.to_datetime(["2026-09-30", "2026-10-01", "2026-10-05", "2026-10-06"])

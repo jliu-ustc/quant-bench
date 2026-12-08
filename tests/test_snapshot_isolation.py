@@ -13,9 +13,9 @@ import pandas as pd
 import pyarrow.parquet as pq
 import requests
 
-from quant_bench import cli
+from quant_bench.harbor import session as cli
 from quant_bench.contracts import CandidateError, DataUnavailable
-from quant_bench.data.builder import build_snapshot
+from quant_bench.data.snapshot.build import build_snapshot
 from quant_bench.data.snapshot import (
     LocalSnapshotSkill,
     LocalSnapshotStore,
@@ -50,7 +50,6 @@ class SnapshotIsolationTests(unittest.TestCase):
             end_date=date(2024, 12, 31),
             bs_client=SyntheticBaoStockClient(),
             workers=1,
-            with_qlib=False,
             with_corpus=False,
         )
         # Seed pre-cutoff and post-cutoff research documents and refresh manifest
@@ -167,7 +166,7 @@ class SnapshotIsolationTests(unittest.TestCase):
     def test_materialize_cutoff_view_physically_eliminates_future_data(self):
         view_dir = self.root / "view-2024-06-30"
         cutoff = date(2024, 6, 30)
-        audit = materialize_cutoff_view(self.snap_dir, view_dir, cutoff, build_qlib=False)
+        audit = materialize_cutoff_view(self.snap_dir, view_dir, cutoff)
         self.assertEqual(audit["kind"], "cutoff_view")
         self.assertEqual(audit["cutoff_date"], "2024-06-30")
 
@@ -220,7 +219,8 @@ class SnapshotIsolationTests(unittest.TestCase):
                     self.assertEqual(trial["status"], "ok")
                     run.dispatch("submit_final", {"candidate": 1}, "f1")
                     res = run.finish("completed")
-                    self.assertEqual(res["status"], "scored")
+                    self.assertEqual(res["status"], "submitted")
+                    self.assertGreater(run.score(run.final, "test")["valid_days"], 0)
                     self.assertEqual(res["data_mode"], "snapshot")
                 finally:
                     run.close()
@@ -229,7 +229,8 @@ class SnapshotIsolationTests(unittest.TestCase):
         args = SimpleNamespace(snapshot=None, online=False, data_mode="snapshot", no_verify_snapshot=False)
         with patch.dict(os.environ, {}, clear=True):
             with self.assertRaises(DataUnavailable):
-                with cli._open_market_backend(args):
+                from quant_bench.harbor.session import open_market_backend
+                with open_market_backend(args):
                     pass
 
 

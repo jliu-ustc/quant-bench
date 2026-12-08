@@ -9,15 +9,11 @@ import pandas as pd
 import pyarrow as pa
 
 from quant_bench.contracts import DataConflict, DataUnavailable
-from quant_bench.data.builder import build_snapshot, update_snapshot
-from quant_bench.data.market.collector import (
-    EX_REFERENCE_OVERRIDES,
-    a_share_limit_ratio,
-    collect_snapshot,
-)
+from quant_bench.data.snapshot.build import build_snapshot, update_snapshot
+from quant_bench.data.market.cn import a_share_limit_ratio, collect_snapshot
 from quant_bench.data.snapshot import LocalSnapshotSkill, LocalSnapshotStore, verify_snapshot
 from quant_bench.data.snapshot.schema import MARKET_DAILY_SCHEMA, atomic_write_parquet
-from quant_bench.grading import grade_run
+
 from quant_bench.runner import Run
 from test_benchmark import sample
 
@@ -173,7 +169,6 @@ class SnapshotStoreTests(unittest.TestCase):
             bs_client=self.client,
             workers=1,
             derive_price_limits=True,
-            with_qlib=False,
             with_corpus=False,
         )
 
@@ -283,21 +278,14 @@ class SnapshotStoreTests(unittest.TestCase):
         with LocalSnapshotStore(self.snap_dir, verify_hashes=True) as store:
             run = Run(self.task, LocalSnapshotSkill(store), self.root / "runs", snapshot_store=store)
             try:
-                run.defer_grading = True
-                run.pin_market()
                 run.dispatch("submit_final", {"source": "Ref($close, 1) / $close - 1"}, "freeze-1")
                 res = run.finish("completed")
             finally:
                 run.close()
+            self.assertEqual(res["status"], "submitted")
             self.assertEqual(res["data_mode"], "snapshot")
-            self.assertEqual(res["snapshot_sha256"], store.snapshot_sha256)
-            self.assertTrue((run.report.path / "snapshot-ref.json").is_file())
-
-            graded = grade_run(self.task, run.report.path, self.root / "graded", LocalSnapshotSkill(store), snapshot_store=store)
-            self.assertEqual(graded["status"], "scored")
-
-            with self.assertRaisesRegex(ValueError, "requires local snapshot"):
-                grade_run(self.task, run.report.path, self.root / "graded-fail", LocalSnapshotSkill(store), snapshot_store=None)
+            self.assertTrue((run.report.path / "submission/factor.json").is_file())
+            self.assertFalse((run.report.path / "snapshot-ref.json").exists())
 
     def test_v2_keeps_membership_without_fabricating_weights(self):
         with LocalSnapshotStore(self.snap_dir) as store:
@@ -357,11 +345,6 @@ class DataQualityFixesTests(unittest.TestCase):
                     workers=1,
                     client=client,
                 )
-
-    def test_ninebot_differential_dividend_override_registered(self):
-        self.assertEqual(EX_REFERENCE_OVERRIDES[("sh689009", date(2024, 6, 20))], 59.43)
-        self.assertEqual(EX_REFERENCE_OVERRIDES[("sh689009", date(2025, 5, 29))], 41.38)
-
 
 if __name__ == "__main__":
     unittest.main()

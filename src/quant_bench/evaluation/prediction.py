@@ -39,7 +39,7 @@ def batches(panel, bounds, features=None, *, horizon=1):
 
 
 async def infer(name, panel, bounds, features=None, *, horizon=1, step_seconds=25, rolling=False):
-    scripts = Path(__file__).parents[1] / "research"
+    scripts = Path(__file__).parent / "drivers"
     driver = (scripts / "history.py").read_text() + "\n" + (scripts / "infer.py").read_text()
     proc = await asyncio.create_subprocess_exec(
         "docker","exec","-i",name,"python","-I","-u","-c",driver,

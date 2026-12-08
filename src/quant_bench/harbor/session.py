@@ -9,27 +9,64 @@ from pathlib import Path
 
 import yaml
 
-from . import ROOT
+from . import load_json, store_json
+from .matrix import inputs
+from ..resources import resource_root
 from ..agent.adapters import ADAPTERS
-from ..agent.dataelf import forward_dialogue, read_pi_log
+from quant_bench.agent.logs import forward_dialogue, read_pi_log
 from ..agent.failure import terminal_reason, output_tail
 from ..agent.launch import prepared_agent, dsh_events
 from ..agent.supervision import GRACE_EXPIRED, record_grace_stop
-from ..cli import _open_market_backend
+from ..contracts import DataUnavailable
 from ..contracts import Task
 from ..progress import TerminalProgress
 from ..run_config import configure, configure_data
 from ..runner import Run
 
 
+from contextlib import contextmanager
+from ..data.market.akshare import MarketDataPool, OnlineSkill, DEFAULT_MARKET_CONCURRENCY
+from ..data.snapshot import LocalSnapshotSkill, LocalSnapshotStore
+
+
+@contextmanager
+def open_market_backend(args, *, concurrency=DEFAULT_MARKET_CONCURRENCY, progress=None, single_skill=False):
+    online = getattr(args, "online", False) or getattr(args, "data_mode", None) == "online"
+    if online:
+        if single_skill:
+            yield OnlineSkill(progress=progress), None
+            return
+        with MarketDataPool(concurrency=concurrency, progress=progress) as market:
+            yield market, None
+        return
+
+    snap_path = getattr(args, "snapshot", None) or os.getenv("QUANT_BENCH_SNAPSHOT_DIR")
+    if not snap_path:
+        raise DataUnavailable(
+            "Local snapshot mode requires --snapshot, QUANT_BENCH_SNAPSHOT_DIR, or snapshot_dir in run.yaml "
+            "(never falls back to network; pass --online to explicitly use live AKTools)"
+        )
+    verify = getattr(args, "verify_snapshot", not getattr(args, "no_verify_snapshot", False))
+    corpus = getattr(args, "research_corpus", None)
+    if corpus is None:
+        corpus = os.getenv("QUANT_BENCH_RESEARCH_CORPUS") or None
+    task = getattr(args, "task_definition", None)
+    if task is not None and not task.research_sources:
+        corpus = {}
+    with LocalSnapshotStore(snap_path, verify_hashes=verify, research_corpus=corpus,
+                            indices=task.snapshot_indices if task else None) as store:
+        market_name = getattr(getattr(args, "task_definition", None), "market", "cn")
+        yield LocalSnapshotSkill(store, market=market_name), store
+
+
 def session(pipe):
     task_path, directory = map(Path, sys.argv[1:3])
     harness, model = sys.argv[3:]
-    config = Path(os.getenv("QUANT_BENCH_CONFIG") or ROOT / "run.yaml").resolve()
+    config = Path(os.getenv("QUANT_BENCH_CONFIG") or Path("run.yaml")).resolve()
     command = json.loads(sys.stdin.readline())
-    task = Task.load(task_path)
+    task, snapshot, group = inputs(directory.parent)
     args = Namespace(config=config, agent=harness, target=harness, task=task_path, task_definition=task,
-                     runs_dir=directory / "runs", library_dir=Path(os.getenv("QB_HARBOR_FACTOR_LIBRARY", ROOT / "factor-library")),
+                     runs_dir=directory / "runs", library_dir=Path(os.getenv("QB_HARBOR_FACTOR_LIBRARY", resource_root() / "factor-library")),
                      factor_batch=None, dataelf=None, model=model, command=command, snapshot=None)
     if harness == "external" and command is not None:
         # Existing Harbor matrices can still supply a command directly.
@@ -39,13 +76,16 @@ def session(pipe):
         configure_data(args, cfg, config.parent)
     else:
         configure(args, ADAPTERS, harbor=True)
+    args.task_definition = task
+    args.snapshot = Path(snapshot["path"])
     adapter = args.adapter
-    batch = os.getenv("QB_HARBOR_FACTOR_BATCH") if task.reference_library and task.admission else None
     if task.version == 2 and (getattr(args, "data_mode", "") == "online" or args.snapshot is None):
         raise ValueError("Harbor v2 requires a frozen market snapshot")
-    with TerminalProgress(sys.stderr) as progress, _open_market_backend(args) as (market, store):
-        run = Run(task, market, args.runs_dir, progress=progress, snapshot_store=store,
-                  factor_batch=batch, library_dir=args.library_dir,
+    with TerminalProgress(sys.stderr) as progress, open_market_backend(args) as (market, store):
+        if store.snapshot_sha256 != snapshot["sha256"]:
+            raise ValueError("research snapshot has changed")
+        run = Run(task, market, args.runs_dir, trial_dir=directory.parent, progress=progress, snapshot_store=store,
+                  financials_path=getattr(args, "financials", None),
                   research_online=getattr(args, "research_online", False),
                   gpu=getattr(args, "gpu", None), research_cache=getattr(args, "research_cache", None))
         try:
@@ -67,8 +107,7 @@ def session(pipe):
                 run.gpu.on_deadline = notify_deadline
             run.harness = harness
             run.task_instruction = (directory / "instruction.md").read_text()
-            run.defer_grading = True
-            run.pin_market()
+
             with prepared_agent(run, args) as (root, cmd, env, workspace):
                 # Private anonymous pipe only. Never log the native environment.
                 print(json.dumps(dict(argv=cmd, env=env, workspace=str(workspace), stdin_prompt=adapter == "external",
@@ -96,7 +135,17 @@ def session(pipe):
                         if reason:
                             run.record_agent_error(reason)
                 usage = sum(totals) if totals and all(type(n) is int and n >= 0 for n in totals) else None
-                run.finish(status, usage, usage_source=harness)
+                result = run.finish(status, usage, usage_source=harness)
+                receipt = directory / "execution.json"
+                metadata = load_json(receipt) if receipt.exists() else {}
+                metadata.update(status=result["status"], agent_exit_status=status, harness=harness, model=model, usage=result["usage"],
+                                usage_source=result["usage_source"], gpu_usage=result["gpu_usage"],
+                                research_budget=result["research_budget"], trial_count=result["trial_count"],
+                                python_calls=result.get("python_calls", 0), seconds=result["seconds"])
+                for field in ("error", "failure_stage", "failure_tool", "failure_call", "agent_error"):
+                    if field in result:
+                        metadata[field] = result[field]
+                store_json(receipt, metadata)
         finally:
             run.close()
 

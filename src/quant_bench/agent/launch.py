@@ -1,12 +1,8 @@
 """Supervise one native harness while the evaluator owns its single MCP session."""
 import asyncio
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 import json
-import os
-import signal
-import subprocess
 import tempfile
-import time
 from pathlib import Path
 
 from quant_bench.data.research_material import child_env
@@ -14,9 +10,6 @@ from quant_bench.research.connection import local_session
 from quant_bench.research.gateway.mcp_server import build_server
 from quant_bench.run_config import prepare_pi_profile
 from .adapters import ADAPTERS
-from .failure import terminal_reason, output_tail
-from .supervision import EXIT_GRACE_SECONDS, record_grace_stop
-from .dataelf import forward_dialogue, read_pi_log
 
 
 def dsh_events(stream, report, totals):
@@ -84,65 +77,3 @@ def prepared_agent(run, options, skill_file=None):
             run.report.notify("agent_io", kind="tools", text=json.dumps(
                 [t.model_dump(by_alias=True, exclude_none=True) for t in tools], ensure_ascii=False))
             yield root, cmd, env, workspace
-
-
-def execute(run, options, skill_file):
-    name = getattr(options, "adapter", options.agent)
-    with prepared_agent(run, options, skill_file) as (root, cmd, env, workspace):
-        totals = []
-        raw = root / "agent.log"
-        dialogue = root / "dialogue.jsonl"
-        dialogue.touch(mode=0o600)
-        prompt = (root/"instruction.md").open("rb") if name == "external" else nullcontext(subprocess.DEVNULL)
-        with prompt as stdin, raw.open("wb") as stdout, (root/"stderr").open("wb") as stderr, \
-                dialogue.open("rb") as messages, raw.open("rb") as events:
-            proc = subprocess.Popen(cmd, env=env, cwd=workspace, stdout=stdout, stderr=stderr,
-                                    stdin=stdin, start_new_session=True)
-
-            def collect():
-                if name == "deepseekharness":
-                    dsh_events(events, run.report, totals)
-                elif name != "external":
-                    forward_dialogue(messages, run.report)
-
-            try:
-                run.report.notify("started")
-                while proc.poll() is None:
-                    collect()
-                    if run.missing or run.conflict:
-                        status = "data_unavailable"
-                        break
-                    frozen_at = run.frozen_at
-                    deadline = (frozen_at + EXIT_GRACE_SECONDS if frozen_at is not None
-                                else getattr(run, "deadline", run.started + run.task.timeout_seconds))
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        status = record_grace_stop(run) if frozen_at is not None else "timeout"
-                        break
-                    time.sleep(min(.1, remaining))
-                else:
-                    status = "completed" if proc.returncode == 0 else f"agent_exit_{proc.returncode}"
-            finally:
-                # An adapter or model can exit ahead of its stdio helper.
-                try:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                proc.wait()
-                collect()
-        run.report.notify("exited", code=proc.returncode)
-        if name == "external":
-            # Third-party stdout/stderr can contain arbitrary credentials or prompts.
-            return status, None
-        if status.startswith("agent_exit_") or (status == "completed" and run.final is None):
-            stderr = output_tail(root / "stderr")
-            reason = terminal_reason(name, raw, stderr, proc.returncode)
-            if reason:
-                run.record_agent_error(reason)
-                if stderr and stderr != reason:
-                    run.report.notify("agent_io", kind="interrupted", text=stderr)
-        files = [raw] if name == "pi" else (root/"jobs").rglob("pi_events.jsonl")
-        for path in files:
-            totals.extend(read_pi_log(path, run.report))
-        usage = sum(totals) if totals and all(type(n) is int and n >= 0 for n in totals) else None
-        return status, usage

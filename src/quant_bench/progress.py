@@ -14,7 +14,7 @@ from .report import RunLogExists
 COLORS = {"DEBUG": 36, "INFO": 36, "WARNING": 33, "ERROR": 31, "CRITICAL": 31}
 SCREENING = {"validation": "验证复核", "admission": "入库评估"}
 PERIODS = {"train": "训练期（1/3）", "validation": "验证期（2/3）", "test": "测试期（3/3，尚未评分）"}
-RESEARCH = {"run_python": "运行研究代码", "get_market_bars": "查询行情", "compute_result": "计算研究结果",
+RESEARCH = {"get_financial_statements": "查询已披露财报", "run_python": "运行研究代码", "get_market_bars": "查询行情", "compute_result": "计算研究结果",
             "aggregate_result": "汇总研究结果", "search_papers": "检索论文", "read_document": "读取研究资料",
             "search_news": "检索新闻和公告", "browse_code": "查阅代码", "summarize_market_bars": "统计行情",
             "get_trading_calendar": "查询交易日历", "get_universe_members": "查询指数成分", "get_symbol_meta": "查询证券信息"}

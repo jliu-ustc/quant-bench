@@ -8,8 +8,8 @@ from pathlib import Path
 import pyarrow.parquet as pq
 
 from quant_bench.contracts import DataUnavailable
-from quant_bench.data.builder import build_snapshot
-from quant_bench.data.market.collector import collect_snapshot
+from quant_bench.data.snapshot.build import build_snapshot
+from quant_bench.data.market.cn import collect_snapshot
 from quant_bench.data.snapshot import LocalSnapshotStore
 from test_snapshot_store import SyntheticBaoStockClient
 
@@ -25,19 +25,6 @@ class MarketCollectorTests(unittest.TestCase):
                     universe_spec="sh600000",
                     workers=2,
                     client=SyntheticBaoStockClient(),
-                )
-
-    def test_qlib_export_is_rejected_in_v2(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            with self.assertRaises(DataUnavailable):
-                build_snapshot(
-                    output_dir=Path(tmp) / "no-qlib",
-                    start_date=date(2024, 6, 17),
-                    end_date=date(2024, 6, 24),
-                    universe_spec="sh600000",
-                    workers=1,
-                    with_qlib=True,
-                    bs_client=SyntheticBaoStockClient(),
                 )
 
     def test_ipo_no_limit_and_st_5pct_and_suspension_intervals(self):
@@ -79,9 +66,31 @@ class MarketCollectorTests(unittest.TestCase):
             self.assertEqual(str(susp.loc[0, "start_date"]), "2024-08-05")
             self.assertEqual(str(susp.loc[0, "source"]), "baostock_tradestatus")
 
+    def test_empty_status_row_on_delisting_date(self):
+        from unittest.mock import patch
+        from quant_bench.data.market import cn
+
+        client = SyntheticBaoStockClient()
+        original = cn.fetch_raw_bars
+        day = "2024-08-05"
+
+        def with_status_record(backend, sym, first, last, cache):
+            rows = original(backend, sym, first, last, cache)
+            return [dict(row, open="",high="",low="",close="",volume="",amount="",tradestatus="0")
+                    if row["date"] == day else row for row in rows]
+
+        metadata = dict(symbol="sh600000",ipo_date="2010-01-04",out_date=day)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(cn,"fetch_raw_bars",side_effect=with_status_record), patch.object(
+                client,"fetch_stock_basic",return_value=metadata):
+            out = Path(tmp)/"status"
+            collect_snapshot(output_dir=out, start_date="2024-08-01",end_date=day,universe_spec="sh600000",client=client)
+            daily = pq.read_table(out/"market/market_daily.parquet").to_pandas()
+            row = daily.loc[daily.date.astype(str) == day].iloc[0]
+            self.assertTrue(row.source_row_missing)
+            self.assertFalse(row.suspended)
+
     def test_cli_script_help_runs_cleanly(self):
-        script = Path(__file__).resolve().parent.parent / "scripts" / "collect_market_data.py"
-        out = subprocess.check_output([sys.executable, str(script), "--help"], text=True)
+        out = subprocess.check_output([sys.executable, "-m", "quant_bench.cli", "snapshot", "build", "--help"], text=True)
         self.assertIn("--workers", out)
         self.assertIn("csi300+csi500", out)
 

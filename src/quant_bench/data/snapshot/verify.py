@@ -41,7 +41,6 @@ def _parse_date(value: date | str) -> date:
 def verify_snapshot(
     snapshot_dir: str | Path,
     *,
-    check_qlib: bool = False,
     check_reconciliation: bool = True,
 ) -> dict:
     """Verify cryptographic checksums, schema integrity, financial invariants, and anti-leakage bounds."""
@@ -60,7 +59,7 @@ def verify_snapshot(
         }
 
         # 1. Calendar check
-        cal_df = pq.read_table(root / "market" / "calendar.parquet").to_pandas()
+        cal_df = store.read_market_table("calendar.parquet").to_pandas()
         if cal_df.empty:
             raise DataConflict("calendar.parquet is empty")
         for mkt, grp in cal_df.groupby("market", observed=True):
@@ -72,7 +71,7 @@ def verify_snapshot(
         audit["checks"]["calendar"] = {"ok": True, "rows": len(cal_df)}
 
         # 2. Market daily check
-        daily = pq.read_table(root / "market" / "market_daily.parquet").to_pandas()
+        daily = store.read_market_table("market_daily.parquet").to_pandas()
         if manifest.schema_version == 2 and list(daily) != TABLE_SCHEMAS["market/market_daily.parquet"].names:
             raise DataConflict("expected the 19 price-volume columns in market_daily.parquet")
         if daily.duplicated(subset=["market", "symbol", "date"]).any():
@@ -124,8 +123,8 @@ def verify_snapshot(
             "symbols": int(daily["symbol"].nunique()) if not daily.empty else 0,
         }
 
-        if VWAP_FILE in manifest.files:
-            table = pq.read_table(root / VWAP_FILE)
+        if store.has_market_table("vwap_supplement.parquet"):
+            table = store.read_market_table("vwap_supplement.parquet")
             if not table.schema.equals(VWAP_SCHEMA):
                 raise DataConflict("unexpected VWAP supplement schema")
             patch = table.to_pandas()
@@ -139,7 +138,7 @@ def verify_snapshot(
                 raise DataConflict("VWAP supplement must match a traded gap and its raw price range")
             audit["checks"]["vwap_supplement"] = {"ok": True, "rows": len(patch)}
 
-        susp_df = pq.read_table(root / "market" / "suspensions.parquet").to_pandas()
+        susp_df = store.read_market_table("suspensions.parquet").to_pandas()
         if not susp_df.empty and cutoff is not None:
             if pd.to_datetime(susp_df["start_date"]).max().date() > cutoff:
                 raise DataConflict("suspensions leaks start_date beyond cutoff")
@@ -148,9 +147,8 @@ def verify_snapshot(
         audit["checks"]["suspensions"] = {"ok": True, "rows": len(susp_df)}
 
         # 5. Universe membership cutoff check
-        mem_path = root / "market" / "universe_membership.parquet"
-        if mem_path.is_file():
-            mem_df = pq.read_table(mem_path).to_pandas()
+        if store.has_market_table("universe_membership.parquet"):
+            mem_df = store.read_market_table("universe_membership.parquet").to_pandas()
             if not mem_df.empty and cutoff is not None:
                 if pd.to_datetime(mem_df["start_date"]).max().date() > cutoff:
                     raise DataConflict("universe_membership leaks start_date beyond cutoff")
@@ -257,7 +255,6 @@ def materialize_cutoff_view(
     output_dir: str | Path,
     cutoff_date: date | str,
     *,
-    build_qlib: bool = False,
     overwrite: bool = False,
 ) -> dict:
     """Create a physically truncated read-only view containing zero data past cutoff_date."""
@@ -286,13 +283,13 @@ def materialize_cutoff_view(
         hfq_sources = {}
         # Truncate each Parquet table physically (including clamping interval end_dates to cutoff!)
         schemas = dict(TABLE_SCHEMAS)
-        if VWAP_FILE in parent.files:
+        if store.has_market_table("vwap_supplement.parquet"):
             schemas[VWAP_FILE] = VWAP_SCHEMA
         for rel, schema in schemas.items():
-            src_file = src_root / rel
-            if not src_file.is_file():
+            name = Path(rel).name
+            if not store.has_market_table(name):
                 continue
-            df = pq.read_table(src_file).to_pandas()
+            df = store.read_market_table(name).to_pandas()
             if rel == "market/calendar.parquet":
                 df = df.loc[pd.to_datetime(df["trade_date"]).dt.date <= cutoff]
             elif rel == VWAP_FILE:
@@ -327,10 +324,6 @@ def materialize_cutoff_view(
             )
             files["research/research_corpus.sqlite"] = entry
 
-        has_qlib = False
-        if build_qlib:
-            raise DataUnavailable("Qlib binary export has been removed in v2 price-volume snapshots")
-
         cal_df = pq.read_table(stage / "market" / "calendar.parquet").to_pandas()
         daily_df = pq.read_table(stage / "market" / "market_daily.parquet", columns=["symbol"]).to_pandas()
         last_d = pd.to_datetime(cal_df["trade_date"]).max().date() if not cal_df.empty else cutoff
@@ -346,7 +339,7 @@ def materialize_cutoff_view(
             weight_mode=parent.coverage.weight_mode,
             research_sources=research_sources,
             research_docs_count=research_docs,
-            has_qlib_binary=has_qlib,
+            has_qlib_binary=False,
         )
         view_manifest = SnapshotManifest(
             schema_version=parent.schema_version,
@@ -365,4 +358,45 @@ def materialize_cutoff_view(
         atomic_write_json(stage / "view_manifest.json", view_manifest.model_dump(mode="json"))
         stage.rename(dst_root)
 
-    return verify_snapshot(dst_root, check_qlib=build_qlib)
+    return verify_snapshot(dst_root)
+
+
+def vwap_gaps(snapshot, reasons, start, end):
+    market = snapshot / "market"
+    columns = ["symbol", "date", "raw_open", "raw_high", "raw_low", "raw_close", "volume", "amount"]
+    bars = pd.read_parquet(market / "market_daily.parquet", columns=columns)
+    bars["date"] = pd.to_datetime(bars.date)
+    bars = bars[bars.date.between(start, end) & bars.volume.gt(0)]
+    membership = pd.read_parquet(market / "universe_membership.parquet")
+    daily = bars.merge(membership[["symbol", "start_date", "end_date"]], on="symbol")
+    daily = daily[daily.date.between(pd.to_datetime(daily.start_date), pd.to_datetime(daily.end_date))]
+    keys = ["symbol", "date"]
+    if daily.duplicated(keys).any():
+        raise ValueError("ambiguous membership intervals")
+    missing = daily.loc[daily.amount.isna(), columns[:-1]].copy()
+    report = pd.read_csv(reasons, parse_dates=["date"], usecols=keys + ["reason"])
+    missing = missing.merge(report, on=keys, how="left", validate="one_to_one")
+    if missing.reason.isna().any():
+        raise ValueError("missing reason report is inconsistent with the snapshot")
+    return len(daily), missing.sort_values(keys)
+
+
+def compare_raw_vwap(missing, vendor):
+    """Keep disagreement visible. Never mix a foreign volume with the snapshot's amount."""
+    fields = ["ts_code", "trade_date", "open", "high", "low", "close", "vol", "amount", "vwap"]
+    other = vendor[fields].rename(columns={"ts_code":"symbol", "trade_date":"date"}).copy()
+    other["date"] = pd.to_datetime(other.date.astype(str), format="%Y%m%d")
+    for key in fields[2:]:
+        other[key] = pd.to_numeric(other[key], errors="coerce")
+    out = missing.merge(other, on=["symbol","date"], how="left", validate="one_to_one", indicator=True)
+    positive = (np.isfinite(out[fields[2:]]) & out[fields[2:]].gt(0)).all(axis=1)
+    prices = np.logical_and.reduce([np.isclose(out[f"raw_{k}"], out[k], rtol=0, atol=.005)
+                                    for k in ("open", "high", "low", "close")])
+    implied = out.amount / out.vol.where(out.vol.gt(0))
+    out["check"] = np.select(
+        [out._merge.eq("left_only"), ~positive, ~prices, out.volume.ne(out.vol),
+         ~np.isclose(implied, out.vwap, atol=.0051, rtol=0),
+         ~implied.between(out.raw_low, out.raw_high)],
+        ["missing", "invalid_vendor_bar", "price_mismatch", "volume_mismatch",
+         "vwap_mismatch", "review_trade_scope"], default="matched_for_review")
+    return out.drop(columns="_merge")

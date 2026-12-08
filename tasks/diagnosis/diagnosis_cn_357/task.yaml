@@ -1,0 +1,39 @@
+---
+version: 2
+id: diagnosis_cn_357
+kind: diagnosis
+market: cn
+objective: Review the implementation against this design. Score each close as close
+  divided by the trailing four-close mean including today, minus one. Allocate 40%
+  each to the two highest scores (ties by ascending symbol), capped at max_weight.
+  All other targets are zero. Take the largest common step from the actual weights
+  toward these goals under the gross turnover limit. Keep residual cash.
+universe: csi300+csi500
+train:
+- 2024-10-01
+- 2025-03-31
+validation:
+- 2025-04-01
+- 2025-06-30
+test:
+- 2025-07-01
+- 2025-09-30
+signal_time: after_close_Asia/Shanghai
+horizon: 1
+adjustment:
+  research: hfq
+max_trials: 5
+max_python_calls: 30
+timeout_seconds: 5000
+grading_seconds: 600
+model_step_seconds: 30
+strategy_step_seconds: 15
+portfolio:
+  price_limits: directional
+  initial_cash: 1000000
+  max_weight: 0.4
+  max_turnover: 0.4
+  buy_fee: 0.0005
+  sell_fee: 0.0015
+diagnosis: audit
+verifier: audit

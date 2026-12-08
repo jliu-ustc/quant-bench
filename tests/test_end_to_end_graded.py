@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 
 from quant_bench.contracts import Task, CandidateError
-from quant_bench.evaluation.end_to_end import Utility, decision_stream, replacement_score, strict_replays
+from quant_bench.evaluation.end_to_end import Utility, decision_stream, replacement_score
 from quant_bench.evaluation.metrics import open_to_open_returns
 from quant_bench.evaluation.portfolio import score
 from quant_bench.walk_forward import expand
@@ -17,15 +17,8 @@ class GradedEndToEndTests(unittest.TestCase):
         def invalid(signals):
             raise CandidateError("weights exceed cap")
         self.assertIsNone(replacement_score(invalid, {})["portfolio_utility"])
-        token = strict_replays.set(True)
-        try:
-            with self.assertRaises(CandidateError):
-                replacement_score(invalid,{})
-        finally:
-            strict_replays.reset(token)
-
     def test_graded_matrix(self):
-        tasks = [Task.load(p) for p in Path("tasks/end_to_end").glob("*.yaml")]
+        tasks = [Task.load(p) for p in Path("tasks/end_to_end").glob("*/task.yaml")]
         assert len(tasks) == 12 and sum(len(expand(t)) for t in tasks) == 36
         for t in tasks:
             assert t.primary_metric == "portfolio_utility" and t.portfolio.max_turnover == .4
@@ -56,9 +49,9 @@ class GradedEndToEndTests(unittest.TestCase):
         def decide(day, state, rules, forecasts):
             assert set(forecasts) == set(state["weights"])
             return {"B":.05} if forecasts["B"] else {}
-        task = Task.load("tasks/end_to_end/us_5d_hard.yaml")
+        task = Task.load("tasks/end_to_end/end_to_end_us_5d_hard/task.yaml")
         with tempfile.TemporaryDirectory() as tmp:
-            result = score(None,panel,bounds,task.portfolio,strategy=decide,signals=signals,
+            result = score(decide,panel,bounds,task.portfolio,signals=signals,
                            monitor=Utility(),output=Path(tmp))
             trades = pd.read_parquet(Path(tmp)/"trades.parquet").query("buy > 0")
             assert set(trades.date) == {dates[-3]} and set(trades.execution_date) == {dates[-2]}

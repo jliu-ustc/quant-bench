@@ -13,11 +13,11 @@ from qlib.contrib.data.loader import Alpha158DL
 from quant_bench.contracts import CandidateError, MissingCapability
 from quant_bench.data.session import Session
 from quant_bench.evaluation.alpha158 import factors
-from quant_bench.evaluation.factor import factor_bars, formula, legacy_parser, vwap
+from quant_bench.evaluation.factor import factor_bars, formula, vwap
 from quant_bench.evaluation.mining import validate_expression
 from quant_bench.evaluation.prediction import score_bundle
 from quant_bench.evaluation.strategy import strategy_process
-from quant_bench.research.history import MarketHistory
+from quant_bench.evaluation.drivers.history import MarketHistory
 from test_v3 import fixture, sample, set_prices
 
 
@@ -61,15 +61,6 @@ class ExtendedAlphaTests(unittest.TestCase):
         with self.assertRaises(MissingCapability):
             vwap(bars)
         self.assertTrue(factor_bars(bars.drop(columns=["amount", "raw_vwap"])).vwap.isna().all())
-        token = legacy_parser.set("pre_vwap")
-        try:
-            with self.assertRaises(CandidateError):
-                formula("$vwap", bars)
-            old = formula("Slope($close, 2)", bars)
-        finally:
-            legacy_parser.reset(token)
-        pd.testing.assert_frame_equal(old, formula("Slope($close, 2)", bars))
-
     def test_restricted_grammar(self):
         for source in ("Quantile($close,0,0.2)", "Slope($close,-1)", "IdxMax($close,253)",
                        "IdxMin($close,2+3)", "Resi($close,True)", "Rsquare($close,1.0)",
@@ -81,12 +72,6 @@ class ExtendedAlphaTests(unittest.TestCase):
                 validate_expression(source)
         for source in ("Quantile($close,252,1)", "Quantile($low,1,0)", "Less(0, $open)", "0<$close"):
             validate_expression(source)
-        token = legacy_parser.set(True)
-        try:
-            with self.assertRaises(CandidateError):
-                formula("Slope($close, 5)", None)
-        finally:
-            legacy_parser.reset(token)
 
 
 class HistoryTests(unittest.TestCase):

@@ -109,11 +109,11 @@ class Provider(BaseHTTPRequestHandler):
     def do_POST(self):
         data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         text = json.dumps(data)
-        match = re.search(r'(factor|prediction|portfolio|diagnosis|end_to_end)_(cn|us)_daily_001', text)
-        example = next((v for k, v in self.server.diagnosis_examples.items() if k in text), None)
-        if not (match or example):
+        task = next((task for key, task in self.server.bank.items() if key in text), None)
+        if task is None:
             return self.send_error(422, "missing public task id")
-        kind, market = match.groups() if match else ("diagnosis", example[0])
+        kind, market = task.kind, task.market
+        example = self.server.diagnosis_examples.get(task.id)
         model = data.get("model","")
         index = sum(m.get("role")=="tool" or (isinstance(m.get("content"), list)
                     and any(isinstance(c,dict) and c.get("type")=="tool_result" for c in m["content"]))
@@ -127,6 +127,7 @@ class Provider(BaseHTTPRequestHandler):
             seq.append(("submit_final", args if direct else {"candidate": 1}))
         else:
             seq = calls(kind, market, direct)
+            seq[0] = ("get_trading_calendar", {"start":str(task.train[0]), "end":str(task.train[0])})
         call = seq[index] if index < len(seq) else None
         print(kind,market,model,index,call and call[0],flush=True)
         if self.path.endswith("/messages"):
@@ -140,7 +141,7 @@ def verify_job(directory, job):
     """Check distinct cells, successful MCP calls, full submissions and deterministic scores."""
     from collections import defaultdict, Counter
     from hashlib import sha256
-    expected = {(Path(t["path"]).name, a["import_path"].split(":")[-1].lower(), a["model_name"])
+    expected = {(Path(t["path"]).name, a["kwargs"]["profile"], a["model_name"])
                 for a in job["agents"] for t in job["tasks"]}
     seen, scores, submitted = set(), defaultdict(set), Counter()
     examples = {}
@@ -156,7 +157,7 @@ def verify_job(directory, job):
         examples[cell[0]] = (path.parent, result["metrics"])
         direct = "glm" in cell[2].lower()
         submitted["direct" if direct else "validated"] += 1
-        if result["trial_count"] != int(not direct) or details["tool_counts"].get("submit_final") != 1:
+        if details["trial_count"] != int(not direct) or details["tool_counts"].get("submit_final") != 1:
             raise RuntimeError(f"incorrect submission route {cell}")
         run, = (path.parent.parent/"quantbench/runs").glob("*/events.jsonl")
         for event in map(json.loads,run.read_text().splitlines()):
@@ -181,80 +182,53 @@ def verify_job(directory, job):
     different = [key for key, values in scores.items() if len(values) != 1]
     if different:
         raise RuntimeError(f"cross-harness mismatch: {different}")
-    for key, (folder, metrics) in examples.items():
-        if not key.startswith("end_to_end_"):
-            continue
-        suffix = key.removeprefix("end_to_end_")
-        factor = examples.get("factor_" + suffix)
-        if factor and any(factor[1][k] != metrics["factors"]["rev5"][k] for k in ("rank_ic", "rank_icir")):
-            raise RuntimeError(f"factor mismatch in {key}")
-        for kind, files in (("prediction", ["signals"]), ("portfolio", ["trades","nav"])):
-            separate = examples.get(kind+"_"+suffix)
-            if separate:
-                for name in files:
-                    artifact = name + ".parquet"
-                    if (folder/artifact).read_bytes() != (separate[0]/artifact).read_bytes():
-                        raise RuntimeError(f"independent vs chained mismatch: {key}/{artifact}")
-    print(f"scored {len(seen)}/{len(expected)}, {dict(submitted)}, matching metrics and traces")
+    return seen
 
 
-def main():
-    p=argparse.ArgumentParser()
-    p.add_argument("job")
-    matrix = p.add_mutually_exclusive_group()
-    matrix.add_argument("--audit-18", action="store_true", help="Exercise all three blind audit levels")
-    matrix.add_argument("--diagnosis", action="store_true", help="Exercise the independent blind/fraction matrix")
-    p.add_argument("--walk-forward", action="store_true")
-    p.add_argument("--tasks", type=int, nargs="+")
-    p.add_argument("--agents", type=int, nargs="+")
-    p.add_argument("--concurrency", type=int, default=2)
-    p.add_argument("--jobs-dir", type=Path, default=ROOT/"runs")
-    args=p.parse_args()
-    matrix_name = "harbor-diagnosis.json" if args.diagnosis else "harbor-matrix.json"
-    if args.audit_18:
-        matrix_name = "harbor-audit-18.json"
-    job=json.loads((ROOT/"harbor"/matrix_name).read_text())
-    for key in ("agents","tasks"):
-        if ids:=getattr(args,key):
-            job[key]=[job[key][i] for i in ids]
-    if args.walk_forward:
-        from quant_bench.harbor.profiles import expand_matrix
-        job["tasks"] = expand_matrix(job["tasks"])
-    job["jobs_dir"]=str(args.jobs_dir.resolve())
-    job["n_concurrent_trials"]=args.concurrency
-    cfg=yaml.safe_load((ROOT/"run.yaml").read_text())
-    cfg.pop("harnesses",None)
-    for k in ("snapshot_dir","research_corpus","library_dir"):
-        if cfg.get(k):
-            cfg[k]=str((ROOT/cfg[k]).resolve())
-    cfg["snapshots"]={k:str((ROOT/v).resolve()) for k,v in cfg["snapshots"].items()}
-    with tempfile.TemporaryDirectory() as td, ThreadingHTTPServer(("127.0.0.1",0),Provider) as server:
+def exercise(config, output, tasks, methods):
+    from quant_bench.contracts import Task
+    from quant_bench.harbor.matrix import launch, task_path
+    from quant_bench.walk_forward import expand
+    config = config.resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    original = yaml.safe_load(config.read_text())
+    local = {k: dict(v) for k,v in original.items() if k in ("snapshots","runtime")}
+    local["snapshots"] = {k:str((config.parent/v).resolve()) for k,v in local["snapshots"].items()}
+    for k,v in local.get("runtime", {}).items():
+        if isinstance(v, str) and "/" in v:
+            local["runtime"][k] = str((config.parent/v).resolve())
+    with ThreadingHTTPServer(("127.0.0.1",0),Provider) as server:
+        url = f"http://127.0.0.1:{server.server_port}"
+        server.bank = {}
         server.diagnosis_examples = {}
-        if args.diagnosis or args.audit_18:
-            from quant_bench.contracts import Task
-            from quant_bench.harbor import task_source
-            for item in job["tasks"]:
-                name = Path(item["path"]).name
-                task = Task.load(task_source(name))
-                server.diagnosis_examples[name] = (task.market, diagnosis_fixture(task))
-        threading.Thread(target=server.serve_forever,daemon=True).start()
-        url=f"http://127.0.0.1:{server.server_port}"
-        cfg["harnesses"]={name:{"api_key":"local-fixture","model":"bench/test","base_url":url+"/v1"}
-                          for name in ("pi","dataelf","deepseekharness")}
-        cfg["harnesses"]["deepseekharness"]["base_url"]=url
-        config=Path(td)/"run.yaml"
-        config.write_text(yaml.safe_dump(cfg))
-        matrix=Path(td)/"matrix.json"
-        matrix.write_text(json.dumps(job))
-        env={k:v for k,v in os.environ.items() if "API_KEY" not in k and not k.endswith("BASE_URL")}
-        env.update(QUANT_BENCH_CONFIG=str(config),PI_OFFLINE="1",LITELLM_LOCAL_MODEL_COST_MAP="True",
-                   NO_PROXY="localhost,127.0.0.1",
-                   no_proxy="localhost,127.0.0.1")
-        subprocess.run(["harbor","run","-c",str(matrix),"--job-name",args.job],
-                       cwd=ROOT,env=env,check=True)
-        server.shutdown()
-    verify_job(args.jobs_dir/args.job, job)
+        for item in tasks:
+            task = expand(Task.load(task_path(item,config.parent)))[0]
+            server.bank[task.id] = task
+            if task.diagnosis:
+                server.diagnosis_examples[task.id] = (task.market,diagnosis_fixture(task))
+        local["harnesses"] = {m:dict(type=m, model="deepseek-v4-flash" if m=="deepseekharness" else "fixture/bench-smoke",
+                                api_key="local-fixture",base_url=url if m=="deepseekharness" else url+"/v1") for m in methods}
+        local["matrix"] = [dict(tasks=tasks, methods=methods, windows=[1])]
+        local["runs_dir"] = str(output.resolve())
+        path = output/"fixture.yaml"
+        path.write_text(yaml.safe_dump(local))
+        thread = threading.Thread(target=server.serve_forever,daemon=True)
+        thread.start()
+        try:
+            experiment = launch(path)
+        finally:
+            server.shutdown()
+            thread.join()
+    job = json.loads((experiment/"group-001.json").read_text())
+    verify_job(experiment/"group-001",job)
+    return experiment
 
 
-if __name__=="__main__":
-    main()
+if __name__ == "__main__":
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--config", type=Path, required=True)
+    p.add_argument("--output", type=Path, required=True)
+    p.add_argument("--tasks", nargs="+", default=["factor_cn_1d_easy"])
+    p.add_argument("--methods", nargs="+", choices=("pi","dataelf","deepseekharness"), default=["pi","dataelf","deepseekharness"])
+    args=p.parse_args()
+    exercise(args.config,args.output,args.tasks,args.methods)

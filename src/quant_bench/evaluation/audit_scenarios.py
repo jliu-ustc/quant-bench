@@ -147,7 +147,7 @@ def decision(task, case):
         decisions.append((scores, account, order))
         return order
 
-    portfolio.score(None, panel, (dates[0].date(), dates[-1].date()), task.portfolio, strategy=advance)
+    portfolio.score(advance, panel, (dates[0].date(), dates[-1].date()), task.portfolio)
     return decisions[t]
 
 

@@ -107,20 +107,24 @@ class ContinuousHistoryTests(unittest.TestCase):
             start, end = getattr(task, stage)
             dates = close.loc[str(start):str(end)].index
             first = dates[0]
-            returns = close[symbol].pct_change().loc[:first].tail(20).tolist()
+            from quant_bench.evaluation.portfolio import score
+            panel = session.history(stage)
+            history = panel.close.unstack("symbol")
+            signals = -history.pct_change(5, fill_method=None)
             forecast = -float(close[symbol].pct_change(5).loc[first])
-            strategy = f"""def weights(state):
-    assert {str(start)!r} <= state['date'] < {str(end)!r}
-    if state['date'] == {str(start)!r}:
-        assert state['cash'] == {task.portfolio.initial_cash}
-        assert abs(state['predictions'][{symbol!r}] - {forecast!r}) < 1e-10
-        assert len(state['history'][{symbol!r}]) == 20
-        assert all(abs(a-b) < 1e-10 for a,b in zip(state['history'][{symbol!r}], {returns!r}))
-    return {{{symbol!r}: 0.2}}
-"""
+            def decide(day,state,limits,predictions):
+                self.assertLessEqual(first,day)
+                self.assertLess(day,dates[-2])
+                if day == first:
+                    self.assertEqual(state["cash"],task.portfolio.initial_cash)
+                    self.assertAlmostEqual(predictions[symbol],forecast)
+                    pd.testing.assert_series_equal(history[symbol].pct_change().loc[:day].tail(20),
+                                                   close[symbol].pct_change().loc[:first].tail(20),
+                                                   check_names=False,check_freq=False)
+                return {symbol:0.2}
             with self.subTest(stage=stage):
-                result = evaluate(task, session, strategy, stage)
-                self.assertEqual(result["sessions"], len(dates) - 1)
+                result = score(decide,panel,(start,end),task.portfolio,signals=signals)
+                self.assertEqual(result["sessions"], len(dates)-2)
                 self.assertGreater(result["mean_turnover"], 0)
 
     @unittest.skipUnless(os.environ.get("QUANT_BENCH_DOCKER_TESTS") == "1", "requires research image")
@@ -172,8 +176,10 @@ Path('model/predict.py').write_text({entry!r})
                     self.assertEqual(trial["status"], "ok", trial)
                     run.dispatch("submit_final", {"candidate": 1}, "freeze")
                     result = run.finish("completed")
-                    self.assertEqual(result["status"], "scored", result)
-                    for period, metrics in [(task.validation, trial["metrics"]), (task.test, result["metrics"])]:
+                    self.assertEqual(result["status"], "submitted", result)
+                    from quant_bench.evaluation.prediction import score_bundle
+                    frozen = score_bundle(task, run.session, run.report.path / "submission", run.research.image, "test", 90)
+                    for period, metrics in [(task.validation, trial["metrics"]), (task.test, frozen)]:
                         prices = reference_closes(task, "open").loc[str(period[0]):str(period[1])]
                         labels = (prices.shift(-2) / prices.shift(-1) - 1).iloc[:-2]
                         self.assertEqual(metrics["pairs"], labels.size)

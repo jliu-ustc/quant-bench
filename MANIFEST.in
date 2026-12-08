@@ -1,0 +1,3 @@
+include run.example.yaml
+recursive-include tasks *.yaml *.py *.log
+recursive-include factor-library *.json

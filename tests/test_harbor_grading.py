@@ -1,184 +1,108 @@
-import json
+"""A submission survives a failed verifier and a retry replaces that trial's reward."""
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
-from test_benchmark import TestSkill, sample
-
-from quant_bench.contracts import CandidateError, DataUnavailable
-from quant_bench.grading import grade_run
-from quant_bench.runner import Run
+from quant_bench.contracts import Task
+from quant_bench.grading import evaluator_digest, grade_trial
+from quant_bench.harbor import load_json, store_json
+from quant_bench.harbor.matrix import freeze
+from quant_bench.research.runtime import bundle_digest
+from quant_bench.resources import resource_root
+from quant_bench.walk_forward import expand
 
 
 class HarborGradingTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
-        self.task = sample("portfolio")
-        self.market = TestSkill()
-        self.run = Run(self.task, self.market, self.root / "research")
-        self.run.defer_grading = True
-        self.addCleanup(self.run.close)
-        self.source = "def weights(state):\n    return {}"
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.task = expand(Task.load(resource_root() / "tasks/factor/factor_cn_1d_easy/task.yaml"))[0]
+        frozen = self.root / "tasks" / self.task.id
+        freeze(self.task, frozen)
+        group = {"tasks": [self.task.id], "methods": ["fixed"], "repeats": 1, "budget": {}}
+        record = {"snapshots": {"s": {"path": "/market", "sha256": "fixed"}},
+                  "tasks": {self.task.id: {"sha256": bundle_digest(frozen), "rules": evaluator_digest(self.task), "snapshot": "s"}},
+                  "groups": {"group-001": group}}
+        store_json(self.root / "experiment.json", record)
+        self.trial = self.root / "group-001/attempt"
+        self.trial.mkdir(parents=True)
+        store_json(self.trial / "config.json", {"task": {"path": str(frozen)}, "agent": {"kwargs": {"profile": "fixed"}}})
 
-    def freeze(self):
-        self.run.dispatch("submit_final", {"source": self.source}, "freeze")
-        with patch.object(self.run, "score", side_effect=AssertionError("early score")):
-            result = self.run.finish("completed")
-        self.assertEqual(result["status"], "frozen")
-        self.assertNotIn("metrics", result)
-        with self.assertRaisesRegex(CandidateError, "closed"):
-            self.run.dispatch("submit_final", {"source": self.source}, "second-freeze")
+    def submit(self):
+        submission = self.trial / "submission"
+        submission.mkdir()
+        store_json(submission / "factor.json", {"source": "$close"})
+        folder = self.trial / "quantbench"
+        folder.mkdir()
+        store_json(folder / "execution.json", {"submission_sha256": bundle_digest(submission)})
+        return submission
 
-    def grade(self):
-        return grade_run(
-            self.task, self.run.report.path, self.root / "graded", self.market
-        )
+    def test_retry_same_answer_and_aggregate_once(self):
+        answer = self.submit()
+        digest = bundle_digest(answer)
+        with patch("quant_bench.grading.LocalSnapshotStore", side_effect=OSError("storage offline")):
+            self.assertEqual(grade_trial(self.trial)["status"], "infrastructure_failure")
+        with patch("quant_bench.grading.LocalSnapshotStore") as store, patch("quant_bench.grading.FrozenPredictionSession"), patch("quant_bench.grading.score") as score:
+            store.return_value.__enter__.return_value = Mock(snapshot_sha256="fixed", snapshot_id="sample")
+            score.return_value = {self.task.primary_metric: 0.12}
+            for _ in range(2):
+                self.assertEqual(grade_trial(self.trial)["status"], "scored")
+            self.assertEqual(score.call_count, 2)
+        self.assertEqual(bundle_digest(answer), digest)
+        self.assertEqual(load_json(self.trial / "verifier/reward.json")["score"], 0.12)
+        rows = load_json(self.root / "summary.json")["scores"]
+        self.assertEqual([(r["valid"], r["total"]) for r in rows], [(1, 1)])
 
-    def test_freeze_and_grade_and_tampering(self):
-        self.freeze()
-        result = self.grade()
-        self.assertEqual(result["status"], "scored")
-        self.assertEqual(result["metrics"]["arr"], 0.0)
-        (self.run.report.path / "submissions/final.json").write_text(
-            json.dumps({"source": "changed"})
-        )
-        with self.assertRaisesRegex(ValueError, "digest"):
-            self.grade()
+    def test_no_submission(self):
+        self.assertEqual(grade_trial(self.trial)["status"], "no_submission")
 
-    def test_no_submission_and_timeout_remain_unscored(self):
-        for status, expected in [
-            ("completed", "no_submission"),
-            ("timeout", "timeout"),
-        ]:
-            with self.subTest(status=status):
-                run = Run(self.task, self.market, self.root / status)
-                try:
-                    run.defer_grading = True
-                    run.finish(status)
-                    result = grade_run(
-                        self.task,
-                        run.report.path,
-                        self.root / (status + "-out"),
-                        self.market,
-                    )
-                    self.assertEqual(result["status"], expected)
-                    self.assertNotIn("metrics", result)
-                finally:
-                    run.close()
+    def test_reject_changed_task(self):
+        self.submit()
+        (self.root / "tasks" / self.task.id / "task.yaml").write_text("changed")
+        result = grade_trial(self.trial)
+        self.assertEqual(result["status"], "infrastructure_failure")
+        self.assertIn("task package has changed", result["error"])
 
-    def test_hidden_prediction_reads_the_frozen_bundle_in_place(self):
-        from quant_bench.research.runtime import bundle_digest
+    def test_reject_changed_data_or_answer(self):
+        answer = self.submit()
+        with patch("quant_bench.grading.LocalSnapshotStore") as store:
+            market = store.return_value.__enter__.return_value
+            market.snapshot_sha256 = "other"
+            self.assertIn("snapshot changed", grade_trial(self.trial)["error"])
+            market.snapshot_sha256, market.snapshot_id = "fixed", "sample"
+            (answer / "factor.json").write_text("{}")
+            self.assertIn("answer changed", grade_trial(self.trial)["error"])
 
-        task = sample("prediction")
-        run = Run(task, self.market, self.root / "prediction")
-        self.addCleanup(run.close)
-        run.defer_grading = True
-        frozen = run.report.path
-        model = frozen / "submissions/1.bundle"
-        model.mkdir()
-        (model / "predict.py").write_text("def predict(history, as_of, symbols): return {}")
-        (model / "weights.bin").write_bytes(b"fitted weights")
-        record = {"candidate": 1, "bundle": "submissions/1.bundle",
-                  "sha256": bundle_digest(model), "image": "sha256:" + "1" * 64}
-        run.trials.append(record)
-        run.dispatch("submit_final", {"candidate": 1}, "final")
-        run.finish("completed")
-        output = self.root / "prediction-grade"
-        with patch("quant_bench.runner.score_bundle", return_value={"rank_ic": 0.1}) as score:
-            result = grade_run(task, frozen, output, self.market)
-        self.assertEqual(result["scoring_status"], "scored")
-        self.assertEqual(score.call_args.args[2:5], (model, record["image"], "test"))
-        self.assertEqual((output / result["bundle"]).resolve(), model)
-        self.assertEqual((output / result["final"]).resolve(), frozen / "submissions/final.json")
+class FrozenFeatureTests(unittest.TestCase):
+    def test_host_cache_reuses_only_identical_feature_inputs(self):
+        import pandas as pd
+        from types import SimpleNamespace
+        from quant_bench.grading import FrozenPredictionSession
+        from quant_bench.data.session import Session
+        import os
 
-    def test_hidden_failures_keep_distinct_status(self):
-        self.freeze()
-        for error, status in [
-            (CandidateError("bad weights"), "invalid_candidate"),
-            (DataUnavailable("feed unavailable"), "data_unavailable"),
-            (RuntimeError("engine failed"), "infrastructure_failure"),
-        ]:
-            with (
-                self.subTest(status=status),
-                patch.object(Run, "score", side_effect=error),
-            ):
-                self.assertEqual(self.grade()["status"], status)
-
-    def test_exact_tool_limits(self):
-        self.run.task = self.task.model_copy(update={"max_trials": 5})
-        with patch.object(self.run, "score", return_value={"sr": 1.0}):
-            for index in range(5):
-                self.run.dispatch("trial", {"source": self.source}, str(index))
-            with self.assertRaisesRegex(CandidateError, "budget exhausted"):
-                self.run.dispatch("trial", {"source": self.source}, "six")
-        prediction = Run(
-            sample("prediction").model_copy(update={"max_python_calls": 15}),
-            self.market,
-            self.root / "model",
-        )
-        try:
-            prediction.research.python_calls = 15
-            with self.assertRaisesRegex(CandidateError, "budget exhausted"):
-                prediction.dispatch("run_python", {"source": "print(1)"}, "sixteen")
-        finally:
-            prediction.close()
-
-
-class FrozenLibraryTests(unittest.TestCase):
-    def test_grader_reads_the_archived_library_after_original_is_moved(self):
-        import shutil
-
-        import yaml
-
-        from quant_bench.grading import load_grading_task
-
-        root = Path(__file__).resolve().parents[1]
-        original = root / "examples/factor/cn_next_day_rank_001.yaml"
-        task = yaml.safe_load(original.read_text())
-        with tempfile.TemporaryDirectory() as temporary:
-            folder = Path(temporary)
-            shutil.copyfile(
-                original.parent / task["factor_library_path"],
-                folder / "reference-library.json",
-            )
-            task["factor_library_path"] = "moved-by-operator.json"
-            (folder / "task.yaml").write_text(yaml.safe_dump(task))
-            (folder / "task.json").write_text(json.dumps({"kind": "factor"}))
-            pinned = load_grading_task(folder / "task.yaml", folder)
-            self.assertEqual(
-                pinned.factor_library_path, folder / "reference-library.json"
-            )
-
-
-class MarketSnapshotTests(unittest.TestCase):
-    def test_parallel_reads_pin_one_response_and_detect_tampering(self):
-        import gzip
-        from concurrent.futures import ThreadPoolExecutor
-        from unittest.mock import Mock
-
-        from quant_bench.contracts import DataConflict
-        from quant_bench.data.market_snapshot import MarketSnapshot
-
-        with tempfile.TemporaryDirectory() as directory:
-            source = Mock()
-            source.fetch.return_value = [{"close": 12.5}]
-            market = MarketSnapshot(source, directory)
-            with ThreadPoolExecutor(2) as pool:
-                rows = list(
-                    pool.map(
-                        lambda _: market.fetch("bars", {"symbol": "test"}), range(2)
-                    )
-                )
-            self.assertEqual(rows, [[{"close": 12.5}]] * 2)
-            source.fetch.assert_called_once()
-            (path,) = Path(directory).glob("*.json.gz")
-            with gzip.open(path, "rt") as stream:
-                saved = json.load(stream)
-            saved["rows"] = [{"close": 0}]
-            with gzip.open(path, "wt") as stream:
-                json.dump(saved, stream)
-            with self.assertRaises(DataConflict):
-                market.fetch("bars", {"symbol": "test"})
+        table = pd.DataFrame({"close":[10.,11.],"in_universe":[True,False]},
+                             index=pd.MultiIndex.from_tuples([("X",pd.Timestamp("2024-01-02")),
+                                                              ("Y",pd.Timestamp("2024-01-02"))], names=["symbol","date"]))
+        def fixture():
+            obj = FrozenPredictionSession.__new__(FrozenPredictionSession)
+            obj.task = SimpleNamespace(prediction_level="hard", prediction_inputs="mixed",
+                                       feature_library=SimpleNamespace(digest="library-1"))
+            obj.snapshot_store = SimpleNamespace(snapshot_sha256="market")
+            obj.history = lambda stage: table
+            obj.feature_panels = {}
+            return obj
+        def compute(session, stage):
+            session.feature_panels[stage] = table[["close"]].copy()
+            return session.feature_panels[stage]
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, QUANT_BENCH_PREDICTION_CACHE=tmp), \
+             patch.object(Session,"prediction_features",autospec=True,side_effect=compute) as calc:
+            a = fixture().prediction_features("test")
+            b = fixture().prediction_features("test")
+            pd.testing.assert_frame_equal(a,b)
+            self.assertEqual(calc.call_count,1)
+            table.iloc[1,1] = True
+            fixture().prediction_features("test")
+            self.assertEqual(calc.call_count,2)

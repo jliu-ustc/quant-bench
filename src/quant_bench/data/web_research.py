@@ -16,7 +16,7 @@ from bs4 import BeautifulSoup
 from pypdf.errors import PyPdfError
 
 from ..contracts import DataUnavailable
-from .akshare_skill import OnlineSkill
+from quant_bench.data.market.akshare import OnlineSkill
 from .policy import SHANGHAI
 from .research_sources import arxiv_record, paper_text, pdf_text, ARXIV_ID
 

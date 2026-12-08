@@ -14,7 +14,7 @@ from quant_bench.data.session import member_rows
 from quant_bench.research.runtime import container
 
 
-legacy_allocation = ContextVar("legacy_allocation", default=False)
+
 
 
 def remaining(deadline):
@@ -27,11 +27,8 @@ def remaining(deadline):
 @contextmanager
 def strategy_process(image, bundle, panel, deadline, step_seconds, *, features=None, fraction_only=False,
                      allocation_start=None):
-    scripts = Path(__file__).parents[1] / "research"
-    if legacy_allocation.get():
-        driver = (scripts / "_allocate_v1.py").read_text()
-    else:
-        driver = (scripts / "history.py").read_text() + "\n" + (scripts / "allocate.py").read_text()
+    scripts = Path(__file__).parent / "drivers"
+    driver = (scripts / "history.py").read_text() + "\n" + (scripts / "allocate.py").read_text()
     visible = member_rows(panel)[list(FIELDS)]
     if features is not None:
         visible = visible.join(features.drop(columns=list(FIELDS), errors='ignore'))

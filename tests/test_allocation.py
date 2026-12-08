@@ -10,7 +10,7 @@ from quant_bench.evaluation.allocation import AllocationMonitor, RiskHistory
 from quant_bench.evaluation.allocation_controls import allocate
 from quant_bench.evaluation.allocation_signals import build
 from quant_bench.evaluation.portfolio import score
-from quant_bench.research.portfolio_risk import ANNUAL_SESSIONS, SHRINKAGE, RiskEstimate, fit_risk
+from quant_bench.evaluation.drivers.portfolio_risk import ANNUAL_SESSIONS, SHRINKAGE, RiskEstimate, fit_risk
 from quant_bench.walk_forward import aggregate, expand
 
 
@@ -28,21 +28,21 @@ def market(days=95):
 class AllocationTests(unittest.TestCase):
     def test_trial_applies_each_quarter_allowance_independently(self):
         from unittest.mock import patch
-        from quant_bench.evaluation.allocation_trial import score_trial
-        task = Task.load("tasks/portfolio/us_1d_hard.yaml")
+        from quant_bench.evaluation.allocation import score_trial
+        task = Task.load("tasks/portfolio/portfolio_us_1d_hard/task.yaml")
         windows = []
         def evaluate(contract, session, bundle, image, stage, deadline):
             windows.append(tuple(map(str, contract.validation)))
             compliant = len(windows) == 1
             return dict(portfolio_utility=.04 if compliant else 0., raw_utility=.04, risk_qualified=compliant)
-        with patch("quant_bench.evaluation.allocation_trial.score_submission", side_effect=evaluate):
+        with patch("quant_bench.evaluation.allocation.score_portfolio", side_effect=evaluate):
             out = score_trial(task, None, None, None, float("inf"))
         self.assertEqual(windows, [("2025-01-01", "2025-03-31"), ("2025-04-01", "2025-06-30")])
         self.assertAlmostEqual(out["portfolio_utility"], .02)
         self.assertAlmostEqual(out["raw_utility"], .04)
 
     def test_catalog_and_equal_weight_wfo(self):
-        paths = sorted(Path("tasks/portfolio").glob("*.yaml"))
+        paths = sorted(Path("tasks/portfolio").glob("*/task.yaml"))
         self.assertEqual(len(paths),12)
         for path in paths:
             task = Task.load(path)
@@ -52,7 +52,7 @@ class AllocationTests(unittest.TestCase):
             rows = [dict(task_id=t.id, status="scored", snapshot_sha256="data", primary_metric=t.primary_metric,
                          metrics={t.primary_metric:v, "risk_qualified":i!=1}) for i,(t,v) in enumerate(zip(folds,[.04,0.,-.01]))]
             self.assertAlmostEqual(aggregate(rows)[0]["score"],.01)
-        old = Task.load("examples/portfolio/us_daily_001.yaml")
+        old = Task.load("tests/fixtures/daily/portfolio/fixture.yaml")
         self.assertEqual(old.primary_metric,"sr")
         self.assertNotIn("allocation_rules",old.public_config())
 
@@ -91,7 +91,7 @@ class AllocationTests(unittest.TestCase):
         changed.loc[changed.index.get_level_values("date")>day,"close"] *= 1.7
         after,_ = RiskHistory(changed).model(day,day,held)
         self.assertEqual(model.packet(),after.packet())
-        task = Task.load("tasks/portfolio/us_1d_easy.yaml")
+        task = Task.load("tasks/portfolio/portfolio_us_1d_easy/task.yaml")
         public = AllocationMonitor(task, panel).constraints(day, {}, {})
         self.assertEqual(public["market_dates"][-1], str(day.date()))
         self.assertIsNone(public["annual_volatility"]["D"])
@@ -100,7 +100,7 @@ class AllocationTests(unittest.TestCase):
 
     def test_actual_fill_risk_and_turnover_limits(self):
         panel, dates = market()
-        t = Task.load("tasks/portfolio/us_1d_hard.yaml")
+        t = Task.load("tasks/portfolio/portfolio_us_1d_hard/task.yaml")
         t.portfolio.max_weight = 1.
         t.portfolio.max_turnover = 2.
         start = dates[70]
@@ -110,7 +110,7 @@ class AllocationTests(unittest.TestCase):
         def strategy(day,state,rules,signals):
             return {"A":1.} if day==start else {s:.25 for s in state["weights"]}
         with tempfile.TemporaryDirectory() as folder:
-            result=score(None,panel,(start,dates[74]),t.portfolio,strategy=strategy,monitor=obs,output=Path(folder))
+            result=score(strategy,panel,(start,dates[74]),t.portfolio,monitor=obs,output=Path(folder))
             daily = pd.read_parquet(Path(folder)/"allocation-risk.parquet").set_index("execution_date")
             self.assertGreater(daily.loc[dates[72],"tracking_error_pp"],0.01)
             self.assertGreater(result["fees"],0)
@@ -120,7 +120,7 @@ class AllocationTests(unittest.TestCase):
         self.assertAlmostEqual(sum(abs(w-state["weights"][s]) for s,w in weights.items()),.1)
 
     def test_quarter_gate_cash_and_negative_utility(self):
-        t = Task.load("tasks/portfolio/us_1d_hard.yaml")
+        t = Task.load("tasks/portfolio/portfolio_us_1d_hard/task.yaml")
         bars,_ = market()
         monitor = AllocationMonitor(t,bars)
         t.allocation_rules.quarterly_allowance = .7
@@ -141,7 +141,7 @@ class AllocationTests(unittest.TestCase):
     def test_signal_train_embargo_and_full_tail(self):
         from types import SimpleNamespace
         panel,dates=market(190)
-        task=Task.load("tasks/portfolio/us_5d_easy.yaml")
+        task=Task.load("tasks/portfolio/portfolio_us_5d_easy/task.yaml")
         task.train=(dates[0].date(),dates[124].date())
         task.validation=(dates[125].date(),dates[-1].date())
         session=SimpleNamespace(task=task,history=lambda stage:panel)

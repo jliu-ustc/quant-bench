@@ -1,5 +1,0 @@
-services:
-  main:
-    pull_policy: never
-    user: '0:0'
-    network_mode: none

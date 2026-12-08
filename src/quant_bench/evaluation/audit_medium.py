@@ -3,7 +3,7 @@ import random
 from math import floor
 
 from . import audit, audit_reference
-from .audit_levels import allocation_ok
+from .audit import allocation_ok
 
 
 def winsor(closes):

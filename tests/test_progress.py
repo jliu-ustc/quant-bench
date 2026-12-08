@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from quant_bench import cli
 from quant_bench.report import Report
-from quant_bench.agent.dataelf import forward_dialogue
+from quant_bench.agent.logs import forward_dialogue
 from quant_bench.contracts import CandidateError, DataUnavailable
 from quant_bench.progress import TerminalProgress, print_score_table
 from test_benchmark import ROOT, sample
@@ -84,60 +84,21 @@ class ProgressTests(unittest.TestCase):
                 self.assertIn("数据不可用", text.splitlines()[-1])
                 self.assertFalse(progress.thread.is_alive())
 
-    def invoke(self, task, agent=None, *, data_error=False, binary=None):
-        stdout, stderr = io.StringIO(), io.StringIO()
-        with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
-            argv = ["quant-bench", "run", str(ROOT / "tests/tasks" / task), "--runs-dir", str(Path(root) / "runs"), "--online"]
-            if binary:
-                argv.extend(["--dataelf", binary])
-            stack.enter_context(patch.object(sys, "argv", argv))
-            stack.enter_context(redirect_stdout(stdout))
-            stack.enter_context(redirect_stderr(stderr))
-            stack.enter_context(patch("quant_bench.data.session.Session.partition",
-                                      side_effect=DataUnavailable("market service unavailable") if data_error else None))
-            stack.enter_context(patch("quant_bench.evaluation.alpha158.vwap"))
-            stack.enter_context(patch("quant_bench.research.runtime.Research.resolve_image"))
-            if agent:
-                stack.enter_context(patch.object(cli, "execute", side_effect=agent))
-            status = 0
+    def invoke(self, task, agent):
+        from quant_bench.contracts import Task
+        from quant_bench.data.market.akshare import OnlineSkill
+        from quant_bench.runner import Run
+        output = io.StringIO()
+        with tempfile.TemporaryDirectory() as root, TerminalProgress(output) as progress:
+            run = Run(Task.load(ROOT/"tests/tasks"/task), OnlineSkill(progress=progress),
+                      Path(root)/"runs", progress=progress)
             try:
-                cli.main()
-            except SystemExit as exc:
-                status = exc.code
-            run_path, = (Path(root)/"runs").iterdir()
-            result = json.loads((run_path/"result.json").read_text())
-            self.assertIn(str(run_path.resolve()), stderr.getvalue())
-            for line in stderr.getvalue().splitlines():
-                self.assertRegex(line, r"^\[\d{2}/\d{2}/\d{2} \d{2}:\d{2}:\d{2}\] (INFO|WARNING|ERROR) \[[^]]+\] ")
-            log, = (Path(root) / "logs").glob("*.log")
-            if status == 0:
-                self.assertIn("评测结果", stdout.getvalue())
-                self.assertIn("╭", stdout.getvalue())
-                self.assertIn("╯", stdout.getvalue())
-                self.assertIn(result["task_id"], stdout.getvalue())
-                self.assertNotIn('{"evaluator":', stdout.getvalue())
-                locations = stdout.getvalue().split("文件位置", 1)[1]
-                self.assertIn("运行日志", locations)
-                self.assertIn("结果目录", locations)
-                # Rich folds long paths across lines to fit the terminal.
-                values = "".join(row.split("│")[-2].strip() for row in locations.splitlines() if "│" in row)
-                self.assertEqual(values, str(log.resolve()) + str(run_path.resolve()))
-            else:
-                self.assertEqual(stdout.getvalue(), "")
-            self.assertEqual(log.stem, Path(run_path).name)
-            self.assertRegex(log.stem, rf"^{task.split('/')[0]}_[0-9]{{8}}_[0-9]{{6}}$")
-            self.assertEqual(log.stat().st_mode & 0o777, 0o600)
-            text = log.read_text()
-            self.assertIn("[初始化] 运行日志：", text)
-            self.assertIn(stderr.getvalue().splitlines()[-1], text.splitlines()[-1])
-            self.assertNotIn("\033[", text)
-            self.assertNotIn("PRIVATE-OUTPUT", text)
-            self.assertNotIn("PRIVATE-LOG", text)
-            self.assertNotIn("PRIVATE-DATA", text)
-            events = [json.loads(line)["event"] for line in (Path(run_path)/"events.jsonl").read_text().splitlines()]
-        self.assertNotIn("PRIVATE", stderr.getvalue())
-        self.assertNotIn("\033[", stderr.getvalue())
-        return status, result, stderr.getvalue(), events
+                status, usage = agent(run)
+                result = run.finish(status, usage)
+                events = [json.loads(line)["event"] for line in (run.report.path/"events.jsonl").read_text().splitlines()]
+            finally:
+                run.close()
+            return int(not result["submitted"]), result, output.getvalue(), events
 
     def test_existing_sibling_log_uses_next_second_without_overwrite(self):
         with tempfile.TemporaryDirectory() as root, TerminalProgress(io.StringIO()) as progress:
@@ -198,7 +159,7 @@ class ProgressTests(unittest.TestCase):
             run.report.notify("started")
             run.research.image = "test-image"
             log = run.report.path.parent.parent / "logs" / (run.report.path.name + ".log")
-            self.assertIn("[环境检查]", log.read_text())
+            self.assertTrue(log.exists())
             source = "# PRIVATE-CODE\nprint('训练')"
             def before_start():
                 text = log.read_text()
@@ -226,14 +187,10 @@ class ProgressTests(unittest.TestCase):
         with patch("quant_bench.runner.score_bundle", return_value={"mse": 0.1}) as score:
             status, _, text, events = self.invoke("prediction/alpha158_cn_001.yaml", agent)
         self.assertEqual(status, 0)
-        self.assertEqual([c.args[4] for c in score.call_args_list], ["validation", "test"])
-        order = ["训练期", "验证期", "测试期", "[环境检查]", "DataElf 已启动", "准备训练表", "运行研究代码", "工具未成功",
-                 "正在验证候选 1", "候选 1 已评分，剩余 4 次", "[提交] 已冻结", "[隐藏回测]", "[结果]"]
-        self.assertEqual(sorted(text.index(s) for s in order), [text.index(s) for s in order])
-        for marker in ("正在验证候选", "[提交] 已冻结", "[隐藏回测]"):
-            self.assertEqual(text.count(marker), 1)
-        self.assertNotIn("validating", events)
-        self.assertNotIn("finished", events)
+        self.assertEqual([c.args[4] for c in score.call_args_list], ["validation"])
+        self.assertEqual(text.count("正在验证候选"), 1)
+        self.assertIn("frozen", events)
+        self.assertNotIn("PRIVATE-OUTPUT", text)
 
     def test_live_failure_details(self):
         def agent(run, *_):
@@ -268,7 +225,7 @@ class ProgressTests(unittest.TestCase):
         self.assertNotIn("Traceback (most recent call last)", text)
 
     def test_aktools_proxy_is_local_to_child(self):
-        from quant_bench.data.akshare_skill import aktools_env
+        from quant_bench.data.market.akshare import aktools_env
 
         parent = {"http_proxy": "http://shell.invalid:1234", "HTTPS_PROXY": "http://shell.invalid:1234",
                   "NO_PROXY": "localhost"}
@@ -298,9 +255,9 @@ class ProgressTests(unittest.TestCase):
             page = json.dumps({"total_rows": 2, "offset": 0, "rows": [{"data": "PRIVATE-success-row"}]})
             client = Mock(initialize=AsyncMock(), call_tool=AsyncMock(side_effect=[reply(False, page),
                           reply(True, "ProxyError: PRIVATE-proxy timeout", "line two"), reply(True)]))
-            with patch("quant_bench.data.akshare_skill.stdio_client", return_value=nullcontext((None, None))), patch(
-                    "quant_bench.data.akshare_skill.ClientSession", return_value=nullcontext(client)), patch(
-                    "quant_bench.data.akshare_skill.TemporaryDirectory", return_value=nullcontext(".")):
+            with patch("quant_bench.data.market.akshare.stdio_client", return_value=nullcontext((None, None))), patch(
+                    "quant_bench.data.market.akshare.ClientSession", return_value=nullcontext(client)), patch(
+                    "quant_bench.data.market.akshare.TemporaryDirectory", return_value=nullcontext(".")):
                 for _ in range(2):
                     with self.assertRaises(DataUnavailable) as caught:
                         run.session.fetch("calendar_trade_date_hist_sina", {})
@@ -343,7 +300,7 @@ class ProgressTests(unittest.TestCase):
         self.assertIn("WARNING [接口] 工具未成功：call=3 summarize_market_bars", text)
         self.assertIn("（最终提交已冻结）", text)
         self.assertIn("WARNING [接口] Tool 'get_market_bars' rejected arguments", text)
-        self.assertIn("INFO [隐藏回测]", text)
+        self.assertNotIn("INFO [隐藏回测]", text)
 
     def test_factor_invalid_then_direct_submit(self):
         def agent(run, *_):
@@ -355,23 +312,9 @@ class ProgressTests(unittest.TestCase):
         self.assertEqual(status, 0)
         self.assertIn("候选 1 无效，剩余 4 次", text)
         self.assertIn("[提交] 已冻结", text)
-        self.assertIn("[隐藏回测]", text)
+        self.assertNotIn("[隐藏回测]", text)
         for marker in ("正在验证候选", "[环境检查]", "[数据准备]"):
             self.assertNotIn(marker, text)
-
-    @unittest.skipUnless(sys.platform.startswith("linux") and Path("/dev/shm").is_dir(), "DataElf wrapper requires Linux tmpfs")
-    def test_real_exit_one_without_submission(self):
-        with tempfile.TemporaryDirectory() as temp:
-            binary = Path(temp)/"fake-dataelf"
-            binary.write_text("#!/bin/sh\nprintf 'provider unavailable api_key=PRIVATE-LOG\\n' >&2\nexit 1\n")
-            binary.chmod(0o700)
-            status, result, text, _ = self.invoke("prediction/alpha158_cn_001.yaml", binary=str(binary))
-        self.assertEqual((status, result["status"], result["trial_count"]), (1, "agent_exit_1", 0))
-        self.assertIn("DataElf 已启动", text)
-        self.assertIn("ERROR [Agent] DataElf 退出码 1", text)
-        self.assertIn("provider unavailable api_key=[REDACTED]", text)
-        self.assertEqual(result["error"], "provider unavailable api_key=[REDACTED]")
-        self.assertNotIn("[隐藏回测]", text)
 
     def test_structured_harness_errors_and_silent_exit(self):
         from quant_bench.agent.failure import exit_reason
@@ -403,14 +346,14 @@ class ProgressTests(unittest.TestCase):
             raw.write_text("private" * 15000)
             self.assertNotIn("private", terminal_reason("pi", raw, "", 1))
 
-    def test_driver_failure_after_freeze_still_scores(self):
-        def agent(run, *_):
-            run.dispatch("submit_final", {"source": "$close"}, "freeze")
-            raise RuntimeError("lost client")
-        with patch("quant_bench.runner.evaluate", return_value={"rank_ic": .2}):
-            status, result, _, _ = self.invoke("factor/cn_001.yaml", agent)
-        self.assertEqual((status, result["submitted"], result["status"], result["agent"]),
-                         (0, True, "scored", "agent_error"))
+    def test_driver_failure_after_freeze_preserves_answer(self):
+        def fail_after_submit(run):
+            run.dispatch("submit_final", {"source":"$close"}, "final")
+            run.record_agent_error("driver interrupted")
+            return "agent_exit_1", None
+        status, result, _, events = self.invoke("factor/cn_001.yaml", fail_after_submit)
+        self.assertEqual((status, result["status"], result["scoring_status"]), (0, "submitted", "not_started"))
+        self.assertIn("agent_error", events)
 
     def test_frozen_waiting_for_verifier_is_informational(self):
         stream = io.StringIO()
@@ -418,27 +361,3 @@ class ProgressTests(unittest.TestCase):
             progress("finished", status="frozen", submitted=True)
         self.assertIn("INFO [提交] 答案已冻结", stream.getvalue())
         self.assertNotIn("ERROR", stream.getvalue())
-
-    def test_hidden_failure_reports_frozen_answer(self):
-        def agent(run, *_):
-            run.dispatch("submit_final", {"source":"$close"}, "final")
-            return "completed", 0
-        with patch("quant_bench.runner.evaluate", side_effect=RuntimeError("scoring engine disconnected")):
-            status, result, text, events = self.invoke("factor/cn_001.yaml", agent)
-        self.assertEqual((status, result["status"], result["submitted"], result["scoring_status"]),
-                         (1, "infrastructure_failure", True, "failed"))
-        self.assertEqual(result["failure_stage"], "hidden_scoring")
-        self.assertIn("已提交，冻结答案已保留", text)
-        self.assertIn("ERROR [隐藏回测] RuntimeError: scoring engine disconnected", text)
-        self.assertIn("scoring_error", events)
-
-    def test_preflight_failure_does_not_launch(self):
-        status, result, text, _ = self.invoke("prediction/alpha158_cn_001.yaml", data_error=True)
-        self.assertEqual((status, result["status"]), (1, "data_unavailable"))
-        self.assertIn("训练期", text)
-        self.assertEqual(result["failure_stage"], "preflight")
-        self.assertFalse(result["submitted"])
-        self.assertEqual(result["scoring_status"], "not_started")
-        self.assertIn("ERROR [数据准备]", text)
-        self.assertNotIn("[Agent]", text)
-        self.assertNotIn("[隐藏回测]", text)

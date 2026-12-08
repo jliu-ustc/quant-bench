@@ -53,7 +53,7 @@ class FeatureLibraryTests(unittest.TestCase):
             save(path, doc)
             config = gap_task("prediction").model_dump(mode="json", exclude={"prediction_inputs"})
             # JSON is a YAML subset.
-            taskfile = root / "task.yaml"
+            taskfile = root / "fixture.yaml"
             save(taskfile, dict(config, factor_library_path="custom.json"))
             task = Task.load(taskfile)
             self.assertNotIn(str(root), str(task.public_config()))
@@ -156,7 +156,9 @@ out.mkdir()
             self.assertEqual(trial["status"], "ok", trial)
             model.dispatch("submit_final", {"candidate":trial["candidate"]}, "freeze")
             result = model.finish("completed")
-            self.assertEqual(result["scoring_status"], "scored", result)
-            self.assertEqual(result["primary_metric"], "rank_ic")
-            self.assertEqual(result["feature_library_hash"], receipt["version"])
-            self.assertEqual(read(model.report.path/"feature-library.json"), read(path))
+            self.assertEqual(result["status"], "submitted", result)
+            from quant_bench.evaluation.prediction import score_bundle
+            metrics = score_bundle(model.task, model.session, model.report.path / "submission", model.research.image, "test", 90)
+            self.assertGreater(metrics["pairs"], 0)
+            self.assertEqual(model.task.feature_library.digest, receipt["version"])
+            self.assertEqual(model.task.feature_library.document, read(path))

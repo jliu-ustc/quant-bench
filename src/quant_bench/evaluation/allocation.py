@@ -1,26 +1,25 @@
 """Graded allocation on the ordinary exchange simulator, with risk measured on actual positions."""
 import hashlib
+import time
+from statistics import fmean
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
 from ..report import fingerprint
-from ..research.portfolio_risk import ANNUAL_SESSIONS, LOOKBACK, MIN_OBS, fit_risk
+from quant_bench.evaluation.drivers.portfolio_risk import ANNUAL_SESSIONS, LOOKBACK, MIN_OBS, fit_risk
 from .allocation_signals import signal_version
 
 
 def rules_digest(task):
     root = Path(__file__).parents[1]
     files = ("evaluation/allocation.py", "evaluation/portfolio.py", "evaluation/strategy.py",
-             "evaluation/pipeline.py", "research/portfolio_risk.py", "research/portfolio_driver.py",
-             "research/history.py")
+             "evaluation/__init__.py", "evaluation/drivers/portfolio_risk.py", "evaluation/drivers/portfolio_driver.py",
+             "evaluation/drivers/history.py")
     if task.allocation_rules.rule == "allocation-utility-v2":
         files += ("evaluation/market_fills.py",)
     sources = {f: hashlib.sha256((root/f).read_bytes()).hexdigest() for f in files}
-    if task.allocation_rules.rule == "allocation-utility-v1":
-        from .legacy_allocation_hashes import v1_source
-        sources = {f: v1_source(f, digest) for f, digest in sources.items()}
     return fingerprint(dict(rule=task.allocation_rules.model_dump(), trading=task.portfolio.model_dump(),
                             horizon=task.horizon, signal=signal_version(), sources=sources))
 
@@ -107,4 +106,31 @@ class AllocationMonitor:
         return dict(portfolio_utility=utility if passed else min(0.,utility), raw_utility=utility,
                     risk_qualified=passed, cumulative_excess_pp_days=excess,
                     breach_days=int((frame.excess_pp > 0).sum()), mean_stock_weight=float(frame.stock_weight.mean()))
+
+
+
+def score_portfolio(task, session, root, image, stage, *, output=None, deadline):
+    from . import portfolio
+    from .allocation_signals import fixed_signals
+    from .strategy import strategy_process
+    panel = session.history(stage)
+    bounds = getattr(task, stage)
+    monitor = AllocationMonitor(task, panel)
+    predictions = fixed_signals(session, stage)
+    with strategy_process(image, root, panel, deadline, task.strategy_step_seconds, allocation_start=bounds[0]) as decide:
+        return portfolio.score(decide, panel, bounds, task.portfolio, session.confirmed_open_halt,
+                                signals=predictions, output=output, monitor=monitor)
+
+
+def score_trial(task, session, bundle, image, deadline):
+    start, end = task.validation
+    deadline = min(deadline, time.monotonic() + task.grading_seconds)
+    quarters = []
+    for period in pd.period_range(start, end, freq="Q"):
+        bounds = max(start, period.start_time.date()), min(end, period.end_time.date())
+        contract = task.model_copy(update={"validation": bounds})
+        metrics = score_portfolio(contract, session, bundle, image, "validation", deadline=deadline)
+        quarters.append({"quarter": str(period), **metrics})
+    return {"portfolio_utility": fmean(q["portfolio_utility"] for q in quarters),
+            "raw_utility": fmean(q["raw_utility"] for q in quarters), "quarters": quarters}
 

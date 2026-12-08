@@ -18,7 +18,12 @@ import pandas as pd
 from ..contracts import AllocationRules, CandidateError
 from ..report import fingerprint
 from ..research.runtime import container
-from . import allocation_controls, pipeline, portfolio
+from . import allocation_controls, portfolio
+from itertools import combinations
+from .factor import formula
+from .library_metrics import compare
+from .metrics import member_values, factor_metrics
+from ..data.policy import FIELDS
 from .allocation_signals import fixed_signals, signal_version
 from .factor import factor_bars
 from .metrics import open_to_open_returns
@@ -26,20 +31,13 @@ from .prediction import prediction_metrics
 from .strategy import remaining, strategy_process
 
 
-strict_replays = ContextVar("strict_end_to_end_replays", default=False)
-
-
-def rules_digest(task, *, archived=False):
+def rules_digest(task):
     root = Path(__file__).parents[1]
-    files = ("evaluation/end_to_end.py", "evaluation/pipeline.py", "evaluation/prediction.py",
+    files = ("evaluation/end_to_end.py", "evaluation/__init__.py", "evaluation/prediction.py",
              "evaluation/portfolio.py", "evaluation/strategy.py", "evaluation/market_fills.py",
              "evaluation/allocation_controls.py", "evaluation/library_metrics.py",
-             "research/history.py", "research/infer.py", "research/allocate.py")
+             "evaluation/drivers/history.py", "evaluation/drivers/infer.py", "evaluation/drivers/allocate.py")
     sources = {f:hashlib.sha256((root/f).read_bytes()).hexdigest() for f in files}
-    if archived:
-        from .legacy_end_to_end_hash import previous_source
-        key = "evaluation/end_to_end.py"
-        sources[key] = previous_source(sources[key])
     return fingerprint(dict(version=task.evaluator_version, level=task.end_to_end_level,
                             market=task.market, horizon=task.horizon, reference=signal_version(),
                             trading=task.portfolio.model_dump(),
@@ -98,7 +96,7 @@ def decision_stream(panel, bounds, features):
 
 
 def predictions(task, panel, bounds, features, bundle, image, deadline):
-    scripts = Path(__file__).parents[1]/"research"
+    scripts = Path(__file__).parent / "drivers"
     driver = "\n".join((scripts/f).read_text() for f in ("history.py", "infer.py"))
     result = {}
     with container(image, remaining(deadline), [(bundle, "/bundle")]) as name:
@@ -158,21 +156,16 @@ def replacement_score(allocator, common):
     try:
         return allocator(common)
     except CandidateError as exc:
-        if strict_replays.get():
-            raise
         return {"status":"invalid_candidate", "portfolio_utility":None, "error":str(exc)}
 
 
 def score_submission(task, session, root, image, stage, *, component="full", output=None, deadline=None):
-    if not task.end_to_end_level:
-        return pipeline.score_submission(task,session,root,image,stage,component=component,
-                                         output=output,deadline=deadline)
     deadline = min(deadline or float("inf"),time.monotonic()+task.grading_seconds)
     panel = session.history(stage)
     bounds = getattr(task,stage)
     diagnostics = {}
     if component != "portfolio":
-        private, diagnostics = pipeline.private_factors(root/"factors.json",panel,bounds,output,deadline,
+        private, diagnostics = private_factors(root/"factors.json",panel,bounds,output,deadline,
                                                        horizon=task.horizon)
         if component == "factor":
             return diagnostics
@@ -195,8 +188,8 @@ def score_submission(task, session, root, image, stage, *, component="full", out
     vwap = factor_bars(warm)[["vwap"]]
     def ledger(signals, decide, dest=None):
         remaining(deadline)
-        return portfolio.score(None,panel,bounds,task.portfolio,session.confirmed_open_halt,
-                               signals=signals,strategy=decide,output=dest,monitor=Utility())
+        return portfolio.score(decide,panel,bounds,task.portfolio,session.confirmed_open_halt,
+                               signals=signals,output=dest,monitor=Utility())
     def candidate(signals,dest=None):
         with strategy_process(image,root/"portfolio",warm,deadline,task.strategy_step_seconds,
                               features=vwap) as decide:
@@ -219,3 +212,40 @@ def score_submission(task, session, root, image, stage, *, component="full", out
         actual["active_return"] = actual["net_return"] - benchmark["net_return"]
     return {**actual,**diagnostics}
 
+
+def private_factors(path, panel, bounds, output, deadline, *, horizon):
+    try:
+        doc = json.loads(path.read_text())
+        entries = doc["factors"]
+        if not isinstance(entries, list) or not entries:
+            raise ValueError()
+    except (ValueError, KeyError, TypeError, RecursionError) as exc:
+        raise CandidateError("factors.json needs a non-empty factors list") from exc
+    truth = open_to_open_returns(panel, bounds, horizon=horizon)
+    results, features, daily = {}, {}, {}
+    for entry in entries:
+        remaining(deadline)
+        if not isinstance(entry, dict) or not isinstance(entry.get("source"), str):
+            raise CandidateError("each factor needs name and source")
+        name = entry.get("name")
+        if (not isinstance(name, str) or not name.strip() or name in features
+                or name in ("date", "symbol", "y", *FIELDS)):
+            raise CandidateError("invalid or duplicate factor name")
+        wide = member_values(panel, formula(entry["source"], panel))
+        features[name] = wide.rename_axis(columns="symbol").T.stack()
+        daily[name] = wide.reindex_like(truth)
+        results[name] = factor_metrics(daily[name], truth)
+        if results[name]["eligibility"] != "eligible":
+            raise CandidateError("factor does not meet rank coverage: " + name)
+    comparisons = {}
+    for a, b in combinations(features, 2):
+        remaining(deadline)
+        pair = compare(daily[a], daily[b], truth.notna(), truth, min_valid_days=1, measure_gain=False)
+        comparisons[f"{a} / {b}"] = pair
+    matrix = pd.DataFrame(features).reindex(panel.index)
+    if output is not None:
+        keep = matrix.index.get_level_values("date").isin(truth.index)
+        if "in_universe" in panel:
+            keep = keep & panel.in_universe.to_numpy()
+        matrix.loc[keep].reset_index().to_parquet(output / "factors.parquet", index=False)
+    return matrix, {"factors": results, "correlations": comparisons}

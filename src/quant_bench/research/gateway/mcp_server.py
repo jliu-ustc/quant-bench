@@ -27,7 +27,9 @@ def build_gateway_instructions(config: GatewayConfig) -> str:
         "All research and market requests are strictly audited for Point-in-Time (PIT) compliance.",
         "Only data verifiably available before the decision day is visible; future or forbidden requests are rejected.",
     ]
-    if config.allowed_sources:
+    if "financial_statements" in config.allowed_sources:
+        lines.append("Use get_financial_statements for local as-filed financial statements.")
+    if set(config.allowed_sources) - {"financial_statements"}:
         lines.append("Use the enabled search tools, then read_document with the returned result_id. "
                      "Choose part='fulltext' for available paper or filing text.")
     if config.enable_market_tools:
@@ -128,6 +130,16 @@ def build_research_mcp_server(gateway: ResearchGateway, *, run=None, on_freeze=N
             return await dispatch(ctx, "read_document", dict(
                 result_id=result_id, offset=offset, part=part, as_of=as_of,
             ), request_id)
+
+    if "get_financial_statements" in tools:
+        @server.tool()
+        async def get_financial_statements(
+            ctx: Context, symbol: str, as_of: str | None = None, report_period: str | None = None,
+            statement_type: str | None = None, offset: int = 0, limit: int = 30, request_id: str | None = None,
+        ) -> dict:
+            """Read filings public before the decision day. Dates use YYYY-MM-DD. Omit report_period for the latest visible period. Select income, balancesheet, cashflow, comprehensive_income or document. Items link to filing metadata via report_index. Follow next_offset."""
+            return await dispatch(ctx, "get_financial_statements", dict(symbol=symbol, as_of=as_of,
+                report_period=report_period, statement_type=statement_type, offset=offset, limit=limit), request_id)
 
     if "get_market_bars" in tools:
         @server.tool()
@@ -345,11 +357,12 @@ def add_arguments(p: argparse.ArgumentParser):
     p.add_argument("--cutoff", required=True, help="Decision cutoff date (YYYY-MM-DD or tz-aware ISO timestamp).")
     p.add_argument("--market", default="cn", choices=["cn", "us"], help="Default market timezone (cn=Asia/Shanghai, us=America/New_York).")
     p.add_argument("--markets", default=None, help="Comma-separated allowed markets (e.g. cn,us). Defaults to --market plus mounted snapshots.")
-    p.add_argument("--snapshot", action="append", default=None, help="Mounted v2.0 snapshot path (e.g. /path/v2.0-cn-full or us=/path/v2.0-us-sp500). Repeatable.")
+    p.add_argument("--snapshot", action="append", default=None, help="Mounted v2.0 snapshot path (e.g. cn=/path/stock_data/cn or us=/path/stock_data/us/sp500). Repeatable.")
     p.add_argument("--no-verify-snapshot-hashes", action="store_true", help="Skip SHA-256 verification on snapshot startup for faster local dev.")
     p.add_argument("--disable-market", action="store_true", help="Disable market data MCP tools (research-only mode).")
     p.add_argument("--sources", default=",".join(DEFAULT_SOURCES), help="Comma-separated allowed research sources.")
     p.add_argument("--universe", default=None, help="Optional comma-separated allowed stock symbols.")
+    p.add_argument("--financials", help="Frozen structured financial statements SQLite file.")
     p.add_argument("--corpus", default=None, help="Optional path to frozen local research corpus SQLite.")
     p.add_argument("--cache", default=None, help="Optional path to persistent gateway cache SQLite.")
     p.add_argument("--cache-mode", default="read_write", choices=["read_write", "offline_only", "refresh"])
@@ -374,6 +387,7 @@ def start(args) -> int:
         market=args.market,
         allowed_markets=allowed_markets,
         allowed_sources=sources,
+        financials_path=args.financials,
         universe=universe,
         corpus_path=Path(args.corpus) if args.corpus else None,
         cache_path=Path(args.cache) if args.cache else None,

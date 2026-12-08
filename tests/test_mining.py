@@ -15,12 +15,12 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def task(name="cn_5d_hard"):
-    return Task.load(ROOT/"tasks/factor"/(name+".yaml"))
+    return Task.load(ROOT/"tasks/factor"/("factor_"+name)/"task.yaml")
 
 
 class MiningTest(unittest.TestCase):
     def test_matrix(self):
-        files = sorted((ROOT/"tasks/factor").glob("??_?d_*.yaml"))
+        files = sorted((ROOT/"tasks/factor").glob("*/task.yaml"))
         self.assertEqual(len(files), 12)
         seen = set()
         for path in files:

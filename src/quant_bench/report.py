@@ -163,7 +163,6 @@ class Report:
             self.path = path
             break
         (self.path / "submissions").mkdir()
-        self.write("task.json", task.model_dump(mode="json"))
 
     def write(self, name, value):
         path = self.path / name

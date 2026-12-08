@@ -130,12 +130,14 @@ class IngressAuditor:
         if time.monotonic() >= deadline_mono:
             raise AuditRejection("REJECT_TIMEOUT", "research wall-clock budget exhausted")
 
-    def resolve_cutoff(self, as_of: str | None, *, market: str | None = None) -> datetime:
+    def resolve_cutoff(self, as_of: str | None, *, market: str | None = None, research=False) -> datetime:
         """Resolve decision cutoff to previous calendar day 23:59:59.999999 in market tz."""
         tz = self.config.tz_for_market(market) if market is not None else self.config.tz
         period = self.config.market_period if market is not None else None
         deadline = (datetime.combine(period[1] + timedelta(days=1), dt_time.min, tz)
                     if period else self.config.research_deadline)
+        if research:
+            deadline = min(deadline, self.config.research_deadline)
         decision = deadline
         if as_of is not None:
             if not isinstance(as_of, str) or not as_of.strip():
@@ -164,7 +166,7 @@ class IngressAuditor:
         if day <= date(1990, 1, 1):
             raise AuditRejection("REJECT_INVALID_CUTOFF", "cutoff date is out of valid historical range", field_name="as_of")
         cutoff = day - timedelta(days=1)
-        if period and cutoff < period[0]:
+        if period and (day if research else cutoff) < period[0]:
             raise AuditRejection("REJECT_BEFORE_TRAINING", "date precedes the training period")
         return datetime.combine(cutoff, dt_time.max, tz)
 
@@ -553,6 +555,26 @@ class IngressAuditor:
                 source=f"market:{resolved_market}",
             )
         return ValidatedCalendarQuery(market=resolved_market, start=start_d, end=end_d, cutoff_date=cutoff_date)
+
+    def validate_financials(self, symbol, as_of, report_period, statement_type, offset, limit):
+        self._validate_source("financial_statements", None)
+        symbol, market = infer_symbol_market(symbol)
+        self._validate_market(market)
+        cutoff = self.resolve_cutoff(as_of, market=market, research=True).date()
+        decision = cutoff + timedelta(days=1)
+        allowed = self.config.universe
+        member = allowed is None or symbol in allowed
+        if self.config.members_by_day is not None:
+            last = max((d for d in self.config.members_by_day if d <= decision), default=None)
+            member = member and symbol in self.config.members_by_day.get(last, frozenset())
+        if not member:
+            raise AuditRejection("REJECT_UNIVERSE", "stock is outside the task universe on the decision date")
+        period = self._parse_iso_date(report_period, "report_period").isoformat() if report_period is not None else None
+        if statement_type not in (None, "income", "balancesheet", "cashflow", "comprehensive_income", "document"):
+            raise AuditRejection("REJECT_STATEMENT_TYPE", "unknown statement_type")
+        if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 100:
+            raise AuditRejection("REJECT_PAGINATION", "offset must be nonnegative and limit must be 1..100")
+        return market, symbol, decision.isoformat(), cutoff.isoformat(), period, statement_type, offset, limit
 
     def validate_symbol_meta(
         self,

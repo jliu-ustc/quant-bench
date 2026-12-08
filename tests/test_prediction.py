@@ -49,7 +49,7 @@ class PredictionTests(unittest.TestCase):
                     run.dispatch("run_python", args, "extra")
                 self.assertEqual(execute.call_count, 1)
             result = run.finish("no_submission")
-            self.assertEqual((result["python_calls"], result["max_python_calls"]), (1, 1))
+            self.assertEqual((result["python_calls"], result["research_budget"]["max_python_calls"]), (1, 1))
 
     def test_python_source_log(self):
         with tempfile.TemporaryDirectory() as root:
@@ -179,18 +179,24 @@ def predict(history, as_of, symbols):
 class PredictionMCPTests(unittest.TestCase):
     def test_train_validate_freeze_and_score(self):
         with tempfile.TemporaryDirectory() as tmp:
-            asyncio.run(self._client(tmp))
+            frozen = asyncio.run(self._client(tmp))
             report, = Path(tmp).iterdir()
-            result = json.loads((report / "result.json").read_text())
-            self.assertEqual(result["status"], "scored")
+            result = json.loads((report / "test_execution.json").read_text())
+            self.assertEqual(result["status"], "submitted")
+            self.assertFalse((report / "result.json").exists())
             self.assertEqual(result["trial_count"], 5)
-            self.assertEqual(result["primary_metric"], "rank_ic")
-            self.assertEqual((result["python_calls"], result["max_python_calls"]), (15, 15))
+            self.assertEqual((result["python_calls"], result["research_budget"]["max_python_calls"]), (15, 15))
             self.assertEqual((result["usage"], result["usage_source"]), (1234, "mcp_client"))
             self.assertGreater(result["seconds"], 0)
-            self.assertGreater(result["metrics"]["pairs"], 0)
-            self.assertEqual(result["sha256"], json.loads((report / "submissions/2.json").read_text())["sha256"])
-            self.assertTrue((report / result["bundle"] / "weights.pt").is_file())
+            from quant_bench.research.runtime import bundle_digest
+            self.assertEqual(frozen["sha256"], bundle_digest(report / "submission"))
+            self.assertTrue((report / "submission/weights.pt").is_file())
+            from quant_bench.data.session import Session
+            from quant_bench.evaluation.prediction import score_bundle
+            task = sample("prediction")
+            panel = Session(task, TestSkill(), lambda *a, **kw: None)
+            check = score_bundle(task, panel, report / "submission", json.loads((report / "quantbench/execution.json").read_text())["image"], "test", 90)
+            self.assertGreater(check["pairs"], 0)
 
     async def _client(self, tmp):
         server_script = """
@@ -200,7 +206,13 @@ sys.path.insert(0, 'tests')
 from test_benchmark import TestSkill, sample
 from quant_bench.runner import Run
 from quant_bench.research.gateway.mcp_server import serve
-run = Run(sample('prediction'), TestSkill(), sys.argv[1])
+import json
+class TestRun(Run):
+    def _finish(self, *args):
+        result = super()._finish(*args)
+        (self.report.path / "test_execution.json").write_text(json.dumps(result))
+        return result
+run = TestRun(sample('prediction'), TestSkill(), sys.argv[1])
 try:
     serve(run)
 finally:
@@ -275,3 +287,4 @@ x, y = rows[['close']].to_numpy(), rows.y.to_numpy()
             self.assertEqual(frozen, await call("submit_final", **final_args))
             self.assertEqual(frozen["status"], "frozen")
             self.assertNotIn("metrics", frozen)
+        return frozen

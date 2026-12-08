@@ -1,0 +1,36 @@
+---
+version: 2
+id: portfolio_us_5d_easy
+kind: portfolio
+market: us
+objective: Allocate capital and cash from daily full-index 5-session forecasts to
+  maximize net mean-variance utility.
+universe: sp500
+train:
+- 2023-01-01
+- 2024-12-31
+validation:
+- 2025-01-01
+- 2025-06-30
+test:
+- 2025-07-01
+- 2025-09-30
+signal_time: after_close_America/New_York
+horizon: 5
+adjustment:
+  research: hfq
+research_sources: []
+allocation_rules:
+  rule: allocation-utility-v2
+  difficulty: easy
+portfolio:
+  price_limits: ignore
+  initial_cash: 1000000
+  max_weight: 0.05
+  max_turnover: 2.0
+  buy_fee: 0.0005
+  sell_fee: 0.0015
+  slippage_bps: 5
+  volume_lookback: 20
+  max_volume_fraction: 0.025
+verifier: allocation-utility-v2

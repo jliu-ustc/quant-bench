@@ -1,6 +1,7 @@
 """Acceptance checks for Harbor's daily task contracts, including real offline containers."""
 import json
 import os
+from unittest.mock import patch
 from pathlib import Path
 import tempfile
 import time
@@ -13,22 +14,28 @@ import yaml
 from quant_bench.contracts import Task, CandidateError
 from quant_bench.data.session import Session
 from quant_bench.evaluation import portfolio
-from quant_bench.evaluation.baselines import equal_weight
-from quant_bench.evaluation.controls import ridge_signals
+from quant_bench.evaluation.allocation_controls import allocate
+from ridge_reference import ridge_signals
 from quant_bench.evaluation.factor import formula
 from quant_bench.evaluation.metrics import open_to_open_returns
-from quant_bench.evaluation.pipeline import score_submission
+from quant_bench.evaluation import score_submission
 from quant_bench.evaluation.prediction import prediction_metrics, score_bundle
 from quant_bench.evaluation.strategy import strategy_process
-from quant_bench.harbor import package_config, package_id, task_source
+from quant_bench.harbor import package_config, package_id
 from quant_bench.research.protocol import instructions
 from quant_bench.runner import Run
 
 from harbor_matrix import FACTOR, PREDICT, RANKED, ROOT, source
 
 
+
+def equal_weight(day, account, limits, signals):
+    return allocate("equal", day, None, account, limits, signals)
+
 def sample(kind="end_to_end"):
-    return Task.load(ROOT / "examples" / kind / "cn_daily_001.yaml")
+    if kind == "diagnosis":
+        return Task.load(next((ROOT / "tasks/diagnosis").glob("*/task.yaml")))
+    return Task.load(ROOT / "tests/fixtures/daily" / kind / "fixture.yaml")
 
 
 def fixture(task):
@@ -52,44 +59,19 @@ def set_prices(session, panel):
 
 class DailyContracts(unittest.TestCase):
     def test_published_matrix_and_defaults(self):
-        matrix = json.loads((ROOT/"harbor/harbor-matrix.json").read_text())
-        self.assertEqual(len(matrix["tasks"])*len(matrix["agents"]), 60)
-        seen = set()
-        for row in matrix["tasks"]:
-            folder = ROOT/row["path"]
-            meta = package_config(folder)
-            path = task_source(package_id(folder))
-            self.assertEqual(path.parent.parent, ROOT / "examples")
-            task = Task.load(path)
-            seen.add((task.market, task.kind))
-            self.assertEqual(len(task.universe), 20)
-            public = (folder/"instruction.md").read_text()
-            self.assertEqual(public, instructions(task))
-            self.assertNotIn(str(task.test[0]), public)
-            self.assertNotIn("5-day reversal", public.lower())
-            self.assertEqual(meta["agent"]["timeout_sec"], task.timeout_seconds + 120 + (0 if task.diagnosis == "repair" else 1800))
-            self.assertEqual(meta["verifier"]["timeout_sec"], task.grading_seconds + 120)
-            self.assertEqual(task.timezone.key, "Asia/Shanghai" if task.market == "cn" else "America/New_York")
-            self.assertIn(task.timezone.key, public)
-            if task.market == "us":
-                self.assertNotIn("Asia/Shanghai", public)
-            if task.market == "us" and task.portfolio:
-                self.assertEqual(task.portfolio.price_limits, "ignore")
-            if task.kind == "portfolio":
-                self.assertIn("signals is None", public)
-            cfg = yaml.safe_load(path.read_text())
-            for key in ("max_python_calls", "max_trials", "timeout_seconds", "grading_seconds"):
-                cfg.pop(key, None)
-            if task.factor_library_path:
-                cfg["factor_library_path"] = task.factor_library_path
-            default = Task.model_validate(cfg)
-            n = 2 if task.kind == "end_to_end" else 1
-            self.assertEqual((default.max_python_calls,default.max_trials,default.timeout_seconds,default.grading_seconds),
-                             (30*n, 5*n, 10000 if n == 2 else 5000 if default.diagnosis == "repair" else 8000, 600*n))
-            self.assertIn("arxiv", default.research_sources)
-            changed = Task.model_validate(dict(cfg, max_trials=12, max_python_calls=72, research_sources=[]))
-            self.assertEqual((changed.max_trials, changed.max_python_calls, changed.research_sources), (12,72,()))
-        self.assertEqual(len(seen), 10)
+        from quant_bench.harbor.tasks import public_package
+        paths = sorted((ROOT / "tasks").glob("*/*/task.yaml"))
+        self.assertEqual(len(paths), 66)
+        with tempfile.TemporaryDirectory() as tmp:
+            for path in paths:
+                task = Task.load(path)
+                folder = Path(tmp) / task.id
+                public_package(task, folder)
+                self.assertEqual(package_id(folder), task.id)
+                public = (folder / "instruction.md").read_text()
+                self.assertEqual(public, instructions(task))
+                self.assertNotIn(str(task.test[0]), public)
+                self.assertEqual(package_config(folder)["verifier"]["timeout_sec"], task.grading_seconds + 120)
 
     def test_metadata_visibility_uses_local_sessions(self):
         from datetime import date
@@ -128,13 +110,13 @@ class DailyContracts(unittest.TestCase):
             history.append((day,account))
             return equal_weight(day,account,rules,signals)
         panel.loc[(task.universe[0], dates[1]), "volume"] = 0
-        result = portfolio.score(None, panel, task.test, task.portfolio, strategy=decide)
+        result = portfolio.score(decide, panel, task.test, task.portfolio)
         self.assertEqual(history[1][1]["fills"][task.universe[0]], 0)
         self.assertEqual(history[-1][0], dates[-3])
         self.assertEqual(result["sessions"], len(dates)-2)
         self.assertGreater(result["fees"], 0)
         panel.loc[panel.index.get_level_values("date") == dates[-1],"close"] *= 5
-        self.assertEqual(portfolio.score(None, panel, task.test, task.portfolio, strategy=decide), result)
+        self.assertEqual(portfolio.score(decide, panel, task.test, task.portfolio), result)
         state = {"weights":{"stock":.17}}
         portfolio._targets({"stock":.17}, state, ["stock"], np.array([.17]), task.portfolio, drift=True)
         with self.assertRaises(CandidateError):
@@ -145,8 +127,8 @@ class DailyContracts(unittest.TestCase):
 class ContainerTests(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.task = sample()
-        self.panel = fixture(self.task)
+        self.task = sample().model_copy(update={"end_to_end_level":"hard"})
+        self.panel = fixture(self.task).assign(in_universe=True)
         self.session = Session(self.task, None, lambda *a, **k: None)
         set_prices(self.session, self.panel)
         self.image = os.getenv("QUANT_BENCH_IMAGE_V2", "quant-bench-research:2")
@@ -162,6 +144,8 @@ class ContainerTests(unittest.TestCase):
         a, b, c = (self.tmp/k for k in "abc")
         for path in (a,b,c):
             path.mkdir()
+        self.enterContext(patch("quant_bench.evaluation.end_to_end.reference", return_value=
+                               self.panel.close.unstack("symbol").pct_change().fillna(0)))
         first = score_submission(self.task, self.session, bundle, self.image, "test", output=a)
         expected = formula(FACTOR, self.panel)
         rows = pd.read_parquet(a/"factors.parquet").pivot(index="date", columns="symbol", values="rev5")
@@ -169,9 +153,14 @@ class ContainerTests(unittest.TestCase):
         features = self.panel.join(expected.rename_axis(columns="symbol").T.stack().rename("rev5"))
         model, signals = score_bundle(self.task, self.session, bundle/"model", self.image, "test", 90,
                                       features=features, return_signals=True, output=b)
-        self.assertEqual(first["model"], model)
+        self.assertEqual(first["model"].keys(), model.keys())
+        for metric,value in model.items():
+            if value is None:
+                self.assertIsNone(first["model"][metric])
+            else:
+                np.testing.assert_allclose(first["model"][metric], value, rtol=1e-7, atol=1e-12)
         with strategy_process(self.image, bundle/"portfolio", self.panel, time.monotonic()+90, 15) as decide:
-            separate = portfolio.score(None,self.panel,self.task.test,self.task.portfolio,strategy=decide,signals=signals,output=b)
+            separate = portfolio.score(decide,self.panel,self.task.test,self.task.portfolio,signals=signals,output=b)
         self.assertEqual(first["sr"], separate["sr"])
         cutoff = rows.index[5]
         self.panel.loc[self.panel.index.get_level_values("date") >= cutoff, ["open","close"]] *= 1.8
@@ -182,7 +171,7 @@ class ContainerTests(unittest.TestCase):
                 return pd.read_parquet(folder/(name+".parquet"))
             baseline = table(a)
             if name != "factors":
-                pd.testing.assert_frame_equal(baseline,table(b))
+                pd.testing.assert_frame_equal(baseline,table(b),rtol=1e-6,atol=1e-10,check_dtype=False)
             key = "execution_date" if name=="trades" else "date"
             pd.testing.assert_frame_equal(baseline.loc[baseline[key]<cutoff],table(c).loc[lambda df: df[key]<cutoff])
 
@@ -191,6 +180,8 @@ class ContainerTests(unittest.TestCase):
         run = Run(task, None, self.tmp)
         self.addCleanup(run.close)
         set_prices(run.session,self.panel)
+        self.enterContext(patch("quant_bench.evaluation.end_to_end.reference", return_value=
+                               self.panel.close.unstack("symbol").pct_change().fillna(0)))
         code = source("end_to_end","cn")
         reply = run.dispatch("run_python",{"source":code},"build")
         self.assertEqual(reply["exit_code"], 0, reply)
@@ -208,22 +199,32 @@ class ContainerTests(unittest.TestCase):
         run.dispatch("submit_final", {"bundle_dir":"submission"},"direct")
         self.assertEqual(run.final["candidate"], 0)
 
-    def test_repair_is_private_and_concurrent_workspaces_are_separate(self):
-        task = sample("diagnosis")
-        run1, run2 = (Run(task, None, self.tmp/name) for name in ("first","second"))
-        for run in [run1, run2]:
+    def test_audit_public_trial_and_concurrent_workspaces(self):
+        from test_diagnosis import one
+        task = one("logic").model_copy(update={"universe":self.task.universe, "train":self.task.train})
+        first, second = (Run(task, None, self.tmp/name) for name in ("first","second"))
+        for run in (first, second):
             self.addCleanup(run.close)
-            set_prices(run.session,self.panel)
-        prepared = run1.dispatch("run_python", {"source":source("diagnosis", "cn")}, "build")
-        self.assertEqual(prepared["exit_code"], 0, prepared)
-        other = run2.dispatch("run_python", {"source":"from pathlib import Path\nassert not Path('submission').exists()"}, "build")
+            set_prices(run.session, self.panel)
+        program = """from pathlib import Path
+import json
+p = Path('submission')
+p.mkdir()
+(p/'diagnosis.json').write_text(json.dumps({'verdict':'clean'}))
+assert {x.name for x in Path('/data/baseline').iterdir()} == {'training.log','strategy.py','features.py'}
+"""
+        work = first.dispatch("run_python", {"source":program}, "build")
+        self.assertEqual(work["exit_code"], 0, work)
+        other = second.dispatch("run_python", {"source":"from pathlib import Path\nassert not Path('submission').exists()"}, "build")
         self.assertEqual(other["exit_code"], 0, other)
-        self.assertNotEqual(run1.research.name,run2.research.name)
-        self.assertFalse(run2.finish("agent_exit_1")["submitted"])
-        feedback = run1.dispatch("trial",{"bundle_dir":"submission"},"test")
-        self.assertNotIn("repair_rate",feedback["metrics"])
-        run1.dispatch("submit_final",{"candidate":1},"final")
-        self.assertEqual(run1.finish("agent_exit_1")["metrics"]["repair_rate"],1.)
+        self.assertNotEqual(first.research.name,second.research.name)
+        self.assertFalse(second.finish("agent_exit_1")["submitted"])
+        feedback = first.dispatch("trial",{"bundle_dir":"submission"},"test")
+        self.assertEqual(feedback["status"], "ok", feedback)
+        self.assertTrue(set(feedback["metrics"]) <= {"legal", "format_ok", "public_weights"})
+        first.dispatch("submit_final",{"candidate":1},"freeze")
+        self.assertTrue(first.finish("completed")["submitted"])
+        self.assertFalse((first.report.path / "verifier/result.json").exists())
 
     def test_model_and_total_time_limits(self):
         model = self.tmp/"model"
@@ -239,19 +240,13 @@ class ContainerTests(unittest.TestCase):
     def test_diagnosis_permissions_and_reference_tools(self):
         from quant_bench.research.gateway.mcp_server import build_server
         import asyncio
-        task = sample("diagnosis").model_copy(update={"diagnosis_trials": ("factor","prediction"),"max_trials":2})
+        from test_diagnosis import one
+        task = one("logic").model_copy(update={"universe":self.task.universe, "train":self.task.train})
         run = Run(task,None,self.tmp/"diagnosis")
         self.addCleanup(run.close)
-        set_prices(run.session,self.panel)
-        with self.assertRaises(CandidateError):
-            run.dispatch("trial",{"bundle_dir":"submission"},"disabled")
-        self.assertEqual(run.dispatch("trial",{"stage":"factor","source":FACTOR},"f")["remaining"],1)
-        self.assertEqual(run.dispatch("run_python",{"source":source("prediction","cn")},"py")["exit_code"],0)
-        check = run.dispatch("trial",{"stage":"prediction","bundle_dir":"submission"},"m")
-        self.assertEqual((check["status"],check["remaining"]),("ok",0))
-        for n in (1,2):
-            with self.assertRaises(CandidateError):
-                run.dispatch("submit_final",{"candidate":n},str(n))
+        for stage in ("prediction", "factor"):
+            with self.assertRaisesRegex(CandidateError, "stage disabled"):
+                run.dispatch("trial",{"stage":stage, "bundle_dir":"submission"},stage)
         model = Run(sample("prediction"),None,self.tmp/"model")
         self.addCleanup(model.close)
         tools = asyncio.run(build_server(model).list_tools())

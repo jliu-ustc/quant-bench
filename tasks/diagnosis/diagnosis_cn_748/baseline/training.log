@@ -1,0 +1,5 @@
+Synthetic offline training probe. Sessions use zero-based indices.
+data={"as_of":1,"events":[["ALP",1,0,8],["BET",1,0,7],["GAM",1,0,6],["GAM",2,1,7.5],["BET",2,2,6.0]]}
+state={"previous":{},"weights":{"ALP":0.0,"BET":0.0,"GAM":0.0},"cash":1000000.0,"nav":1000000.0,"fills":{}}
+signal={"ALP":8,"BET":7,"GAM":7.5}
+target={"ALP":0.2,"BET":0.0,"GAM":0.2}

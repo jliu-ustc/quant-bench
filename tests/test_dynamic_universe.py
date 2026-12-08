@@ -12,12 +12,16 @@ import pandas as pd
 from quant_bench.contracts import CandidateError, DataUnavailable, MissingCapability, Task
 from quant_bench.data.session import Session, member_rows
 from quant_bench.data.snapshot.store import LocalSnapshotStore
-from quant_bench.evaluation.baselines import equal_weight
+from quant_bench.evaluation.allocation_controls import allocate
 from quant_bench.evaluation.factor import formula
 from quant_bench.evaluation.metrics import open_to_open_returns
 from quant_bench.evaluation.portfolio import score
 from quant_bench.evaluation.prediction import batches, score_bundle
 from quant_bench.research.protocol import instructions
+
+
+def equal_weight(day, account, limits, signals):
+    return allocate("equal", day, None, account, limits, signals)
 
 
 class DynamicUniverseTests(unittest.TestCase):
@@ -71,6 +75,20 @@ class DynamicUniverseTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             Task.model_validate(dict(self.task.model_dump(), universe="sp500"))
 
+    def test_single_index_excludes_other_index_and_removed_members(self):
+        for index in ("csi300", "csi500"):
+            task = Task.model_validate(dict(self.task.model_dump(), universe=index))
+            session = Session(task, None, lambda *a: None, snapshot_store=self.store)
+            for day, mask in session.membership("test").iterrows():
+                allowed = set(self.store.universe_members(index, day.date()).symbol)
+                self.assertEqual(set(mask.index[mask]), allowed)
+            membership = session.membership("test")
+            if index == "csi300":
+                self.assertNotIn("sh600003", membership.columns)
+            else:
+                self.assertTrue(membership.loc[self.days[9], "sh600003"])
+                self.assertFalse(membership.loc[self.days[10], "sh600003"])
+
     def test_labels_history_and_prediction_do_not_depend_on_tomorrow_membership(self):
         panel = self.session.history("test")
         d = self.days
@@ -119,7 +137,7 @@ class DynamicUniverseTests(unittest.TestCase):
             return {old: 1.} if old in state["weights"] else {}
 
         signals = pd.DataFrame(1., index=d, columns=panel.index.unique("symbol"))
-        result = score(None, panel, self.task.test, self.task.portfolio, strategy=decide, signals=signals)
+        result = score(decide, panel, self.task.test, self.task.portfolio,  signals=signals)
         self.assertNotIn(new, seen[d[9]]["weights"])
         self.assertNotIn(new, seen[d[9]]["fills"])
         self.assertNotIn(old, seen[d[10]]["weights"])
@@ -129,14 +147,14 @@ class DynamicUniverseTests(unittest.TestCase):
         self.assertEqual(result["fees"], 12.)
         self.assertEqual(result["unliquidated_exits"], {})
         with self.assertRaises(CandidateError):
-            score(None, panel, self.task.test, self.task.portfolio, strategy=lambda *args: {new: .1})
+            score(lambda *args: {new: .1}, panel, self.task.test, self.task.portfolio)
 
     def test_missing_exit_quote_does_not_create_cash_or_skip_active_errors(self):
         panel = self.session.history("test")
         old = "sh600003"
         panel.loc[(old, slice(self.days[10], None)), ["open", "close"]] = np.nan
-        result = score(None, panel, self.task.test, self.task.portfolio, strategy=equal_weight)
+        result = score(equal_weight, panel, self.task.test, self.task.portfolio)
         self.assertGreater(result["unliquidated_exits"][old], 0.)
         panel.loc[("sh600001", self.days[8]), "open"] = np.nan
         with self.assertRaises(MissingCapability):
-            score(None, panel, self.task.test, self.task.portfolio, strategy=equal_weight)
+            score(equal_weight, panel, self.task.test, self.task.portfolio)

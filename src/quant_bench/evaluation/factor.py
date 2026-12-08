@@ -13,7 +13,7 @@ from quant_bench.data.policy import FIELDS
 from .qlib_data import PanelField
 
 # Set only by the trusted regrader for records bound to the original parser.
-legacy_parser = ContextVar("legacy_parser", default=False)
+
 
 BINARY = {ast.Add: ops.Add, ast.Sub: ops.Sub, ast.Mult: ops.Mul, ast.Div: ops.Div}
 SCALAR_BINARY = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv}
@@ -128,12 +128,6 @@ def factor_bars(bars):
 
 
 def formula(source, panel):
-    if legacy_parser.get() == "pre_vwap":
-        from ._factor_v2 import formula as previous
-        return previous(source, panel)
-    if legacy_parser.get():
-        from ._factor_v1 import formula as original
-        return original(source, panel)
     expr = parse(syntax_tree(source))
     if "$vwap" in source and "vwap" not in panel:
         panel = panel.assign(vwap=vwap(panel, strict=False))

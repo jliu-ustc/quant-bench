@@ -51,19 +51,6 @@ def audit_levels(rows):
     return levels
 
 
-def _frozen_level(directory):
-    from ..contracts import AuditRules
-    files = list((directory / "quantbench/runs").glob("*/task.json"))
-    if len(files) == 1:
-        try:
-            spec = json.loads(files[0].read_text())
-            if isinstance(spec, dict) and spec.get("diagnosis") == "audit":
-                return AuditRules.model_validate(spec.get("diagnosis_rules")).difficulty
-        except (OSError, ValueError):
-            # An interrupted trial can have an incomplete task file.
-            pass
-
-
 def summarize(job):
     from ..walk_forward import aggregate
     rows = []
@@ -77,7 +64,7 @@ def summarize(job):
         agent = config.get("agent") or {}
         trial = read("result.json")
         bench = read("verifier/result.json")
-        details = bench.get("execution") or read("quantbench/execution.json") or read("agent/quantbench.json")
+        details = bench.get("execution") or read("quantbench/execution.json")
         error = trial.get("exception_info") or {}
         exception_type = error.get("exception_type")
         failure_stage = bench.get("failure_stage")
@@ -100,7 +87,7 @@ def summarize(job):
         ):
             phase = trial.get(field) or {}
             phases[field] = duration(phase.get("started_at"), phase.get("finished_at"))
-        level = _frozen_level(directory)
+        level = bench.get("difficulty")
         rows.append(
             {
                 **({"difficulty": level} if level else {}),
@@ -128,7 +115,6 @@ def summarize(job):
                 "prepare_seconds": details.get("prepare_seconds"),
                 "agent_seconds": details.get("agent_seconds"),
                 "grading_seconds": details.get("verification_seconds"),
-                "replay": details.get("replay"),
             }
         )
     counts = Counter(r["status"] for r in rows)
@@ -177,30 +163,128 @@ def print_job_scores(job, stream):
             if value:
                 info.append((label, value))
         if row["end_to_end_seconds"] is not None:
-            label = "本次复评耗时" if row["replay"] else "端到端耗时"
+            label = "端到端耗时"
             info.append((label, f"{row['end_to_end_seconds']:.2f} 秒"))
-        if row["replay"]:
-            tokens = execution.get("archived_usage", result.get("usage"))
-            if tokens is not None:
-                info.append(("原实验 token", f"{tokens:,}"))
-        elif row["usage"] is not None:
+        if row["usage"] is not None:
             info.append(("本次 token", f"{row['usage']:,}"))
         if row["error"]:
             info.append(("错误", row["error"]))
         print_score_table(result, stream, run_info=info)
 
 
-class ScoreTablePlugin:
-    """Harbor's job hook prints QuantBench scores after the built-in summary."""
-
-    async def on_job_start(self, job):
-        self.directory = job.job_dir
-
-    async def on_job_end(self, job_result):
-        print_job_scores(self.directory, sys.stdout)
-
-
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("job", type=Path)
     print(json.dumps(summarize(parser.parse_args().job), ensure_ascii=False, indent=2))
+
+
+def refresh(experiment):
+    """Recompute from authoritative trial results; retries replace their original row."""
+    from statistics import stdev
+    import fcntl
+    from . import load_json, store_json
+    with (experiment / ".summary.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        config = load_json(experiment / "experiment.json")
+        rows = []
+        grouped = {}
+        by_group = {}
+        for name, group in config["groups"].items():
+            job = experiment / name
+            report = summarize(job)
+            by_group[name] = {k: v for k, v in report.items() if k != "trials"}
+            for row in report["trials"]:
+                row["group"] = name
+                row["budget"] = group["budget"]
+                rows.append(row)
+                key = (row["task_id"], row["harness"], row["model"], json.dumps(group["budget"], sort_keys=True))
+                grouped.setdefault(key, []).append(row)
+        aggregate_rows = []
+        for (task, method, model, budget), trials in grouped.items():
+            values = [r["metrics"][r["primary_metric"]] for r in trials if r["status"]=="scored"]
+            item=dict(task=task, method=method, model=model, budget_override=json.loads(budget),
+                      valid=len(values), total=len(trials), mean=mean(values) if values else None)
+            if len(values)>1:
+                item["std"]=stdev(values)
+            aggregate_rows.append(item)
+        store_json(experiment / "summary.json", {"trials":rows, "scores":aggregate_rows, "groups":by_group})
+
+
+def update_native_result(trial):
+    """Update a completed single-step local Harbor trial after a standalone retry."""
+    from collections import defaultdict
+    import fcntl
+    from harbor.utils.pass_at_k import compute_pass_at_k_by_evals
+    from harbor.metrics.mean import Mean
+    from harbor.models.job.result import JobStats
+    from harbor.models.trial.result import TrialResult
+    from . import load_json, store_json
+
+    job = trial.parent
+    completed = trial / "result.json"
+    if not completed.is_file():
+        return
+    with (job / ".native-summary.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        data = load_json(completed)
+        if not data.get("finished_at"):
+            return
+        official = load_json(trial / "verifier/result.json")
+        if official["status"] == "infrastructure_failure":
+            return
+        data["verifier_result"] = {"rewards":load_json(trial / "verifier/reward.json")}
+        error = data.get("exception_info") or {}
+        if error and ("grading failed; see" in error.get("exception_message","")
+                      or error.get("exception_type") == "VerifierTimeoutError"):
+            data["exception_info"] = None
+        parsed = TrialResult.model_validate(data)
+        data["reward_valid"] = parsed.reward_valid
+        store_json(completed, data)
+
+        job_path = job / "result.json"
+        if not job_path.is_file():
+            return
+        report = load_json(job_path)
+        trials = [TrialResult.model_validate(load_json(p)) for p in sorted(job.glob("*/result.json"))]
+        old = report["stats"]
+        stats = JobStats.from_trial_results(trials, n_total_trials=old.get("n_total_trials",len(trials)),
+                                            n_retries=old.get("n_retries",0))
+        rewards = defaultdict(list)
+        for t in trials:
+            if t.reward_valid and t.verifier_result is not None:
+                agent = t.agent_info
+                key = JobStats.format_agent_evals_key(agent.name, agent.model_info.name if agent.model_info else None,
+                                                     t.source or "adhoc")
+                rewards[key].append(t.verifier_result.rewards)
+        for key, values in rewards.items():
+            stats.evals[key].metrics.append(Mean().compute(values))
+        for key, values in compute_pass_at_k_by_evals(trials).items():
+            stats.evals[key].pass_at_k = values
+        report["stats"] = stats.model_dump(mode="json")
+        store_json(job_path, report)
+
+
+def refresh_completed_trial(trial):
+    """Use the Harbor environment selected for the original job."""
+    import importlib.util
+    import subprocess
+    from . import adapter_environment, load_json
+
+    trial = Path(trial).resolve()
+    if not (trial / "result.json").is_file():
+        return
+    if importlib.util.find_spec("harbor") is not None:
+        update_native_result(trial)
+        return
+    receipt = trial / "quantbench/execution.json"
+    interpreter = load_json(receipt).get("harbor_python") if receipt.is_file() else None
+    if not interpreter:
+        import shutil
+        launcher = shutil.which("harbor")
+        if not launcher:
+            raise RuntimeError("activate the Harbor environment to update the completed trial")
+        with open(launcher, "rb") as stream:
+            interpreter = stream.readline().decode().strip().removeprefix("#!")
+    subprocess.run([interpreter, "-c",
+                    "from pathlib import Path; from quant_bench.harbor.summary import update_native_result; "
+                    "import sys; update_native_result(Path(sys.argv[1]))", str(trial)], check=True, env=adapter_environment())

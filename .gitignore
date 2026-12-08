@@ -4,8 +4,6 @@
 /factor-library/research/*
 !/factor-library/research/mining-v1.json
 !/factor-library/research/mining-wfo-v1.json
-/harbor/.walk_forward/
-/harbor/tasks/*_wf[123]/
 !/factor-library/research/seed_5488f5244c3442f65b01e871ae11361c12fa3c85f129f94a2eea02e8f24ca28a.json
 runs/
 logs/
@@ -15,6 +13,7 @@ __pycache__/
 .pytest_cache/
 build/
 *.log
+!/tasks/diagnosis/*/baseline/training.log
 .env
 .env.*
 /run.yaml

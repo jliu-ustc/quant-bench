@@ -10,6 +10,7 @@ from typing import Any, Callable
 
 from quant_bench.contracts import DataUnavailable
 from quant_bench.data.papers.postprocess import dedup, rank
+from quant_bench.data.financials.store import FinancialStatements
 from quant_bench.data.policy import research_visible
 from quant_bench.data.snapshot.corpus import LocalResearchStore
 from quant_bench.data.snapshot.store import LocalSnapshotStore
@@ -24,7 +25,7 @@ from .config import (
     PAPER_SOURCES,
 )
 from .market import MarketGateway, MarketUpstreamAdapter
-from .verifier import AuditLogger, EgressVerifier
+from quant_bench.research.gateway.documents import AuditLogger, EgressVerifier
 
 
 class ResearchGateway:
@@ -42,6 +43,8 @@ class ResearchGateway:
         market_stores: dict[str, LocalSnapshotStore] | None = None,
     ):
         self.config = config
+        self.financials = (FinancialStatements(config.financials_path)
+                           if "financial_statements" in config.allowed_sources else None)
         self.audit = AuditLogger(callback=event_callback, jsonl_path=config.audit_log_path)
         self.auditor = IngressAuditor(config)
         self.verifier = EgressVerifier(self.audit)
@@ -90,7 +93,9 @@ class ResearchGateway:
             tools["search_news"] = self.search_news
         if sources & set(CODE_SOURCES):
             tools["browse_code"] = self.browse_code
-        if sources:
+        if self.financials:
+            tools["get_financial_statements"] = self.get_financial_statements
+        if sources - {"financial_statements"}:
             tools["read_document"] = self.read
         if self.market is not None:
             tools.update(get_market_bars=self.get_market_bars, summarize_market_bars=self.summarize_market_bars,
@@ -99,6 +104,19 @@ class ResearchGateway:
             if self.market.stores or self.config.market_period is None:
                 tools.update(get_universe_members=self.get_universe_members, get_symbol_meta=self.get_symbol_meta)
         return tools
+
+    def get_financial_statements(self, symbol, as_of=None, report_period=None, statement_type=None, offset=0, limit=30):
+        try:
+            self.auditor.check_budget(self._calls_used, self._deadline_mono)
+            request = self.auditor.validate_financials(symbol, as_of, report_period, statement_type, offset, limit)
+        except AuditRejection as exc:
+            self.audit.emit("audit_reject", tool="get_financial_statements", **exc.to_dict())
+            raise
+        self._calls_used += 1
+        result = self.financials.read(*request)
+        self.audit.emit("financial_statements", symbol=result["symbol"], as_of=result["as_of"],
+                        report_period=result["report_period"], items=len(result["items"]))
+        return result
 
     def _result_operation(self, operation, *args):
         self.auditor.check_budget(self._calls_used, self._deadline_mono)

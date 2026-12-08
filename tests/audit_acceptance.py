@@ -8,16 +8,17 @@ import tempfile
 from quant_bench.contracts import Task
 from quant_bench.data.session import Session
 from quant_bench.data.snapshot import LocalSnapshotStore
-from quant_bench.evaluation.pipeline import score_submission
-from quant_bench.harbor import ROOT, task_source, load_json
+from quant_bench.evaluation import score_submission
+from quant_bench.resources import resource_root
+from quant_bench.harbor import load_json
+ROOT = resource_root()
 from quant_bench.research.protocol import instructions
 from quant_bench.run_config import snapshot_setting, config_path
 import yaml
 
 
 def tasks():
-    matrix = load_json(ROOT / "harbor/harbor-audit-18.json")
-    return [Task.load(task_source(Path(x["path"]).name)) for x in matrix["tasks"]]
+    return [Task.load(p) for p in sorted((ROOT / "tasks/diagnosis").glob("*/task.yaml"))]
 
 
 def witness(task):

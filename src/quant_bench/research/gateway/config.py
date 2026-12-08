@@ -61,7 +61,7 @@ NEWS_SOURCES: tuple[str, ...] = (
 )
 CODE_SOURCES: tuple[str, ...] = ("github",)
 
-ALL_SUPPORTED_SOURCES: tuple[str, ...] = PAPER_SOURCES + NEWS_SOURCES + CODE_SOURCES
+ALL_SUPPORTED_SOURCES: tuple[str, ...] = PAPER_SOURCES + NEWS_SOURCES + CODE_SOURCES + ("financial_statements",)
 
 # Default enabled allowlist: clean PIT sources only (no alphaXiv, no Semantic Scholar, no DuckDuckGo).
 DEFAULT_SOURCES: tuple[str, ...] = (
@@ -117,6 +117,7 @@ class GatewayConfig:
     price_mode: str | None = None
     market_fields: tuple[str, ...] = MARKET_COLUMNS
     corpus_path: Path | None = None
+    financials_path: Path | None = None
     cache_path: Path | None = None
     cache_mode: CacheMode = "read_write"
     audit_log_path: Path | None = None
@@ -188,6 +189,7 @@ class GatewayConfig:
         allowed_markets: tuple[str, ...] | list[str] | None = None,
         allowed_sources: tuple[str, ...] = DEFAULT_SOURCES,
         universe: set[str] | frozenset[str] | None = None,
+        financials_path: str | Path | None = None,
         corpus_path: str | Path | None = None,
         cache_path: str | Path | None = None,
         cache_mode: CacheMode = "read_write",
@@ -229,6 +231,7 @@ class GatewayConfig:
             allowed_markets=tuple(allowed_markets) if allowed_markets else (),
             allowed_sources=tuple(allowed_sources),
             universe=frozenset(universe) if universe is not None else None,
+            financials_path=Path(financials_path) if financials_path else None,
             corpus_path=Path(corpus_path) if corpus_path is not None else None,
             cache_path=Path(cache_path) if cache_path is not None else None,
             cache_mode=cache_mode,

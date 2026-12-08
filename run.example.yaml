@@ -1,68 +1,18 @@
-# Copy to run.yaml. Relative YAML paths start at this file's directory.
-harness: dataelf
-backtest: walk_forward  # v2 四类研究任务默认按季度重跑，fixed 保留单次运行
-task: examples/factor/cn_daily_001.yaml
-runs_dir: runs
-library_dir: factor-library  # Writable batch and publication store. Task YAML selects the input snapshot.
-factor_batch: null
-research_image: quant-bench-research:1
-data_mode: snapshot
-snapshot_dir: ../quant-bench-data/snapshots/v2.0-cn-full
-# Optional local databases. Null skips the local file for that material type.
-research:
-  papers: null         # ../quant-bench-data/research/papers/v1.0.sqlite
-  news: null           # ../quant-bench-data/research/news/v1.0.sqlite
-  announcements: null  # ../quant-bench-data/research/announcements/v1.0.sqlite
-  reports: null        # ../quant-bench-data/research/reports/v1.0.sqlite
-  code: null           # ../quant-bench-data/research/code/v1.0.sqlite
-  web: null            # Optional historical web archive
-research_online: false  # Permit external paper/news/code lookup with frozen prices.
-research_cache: null    # Optional SQLite cache path.
-verify_snapshot: true
-
-harnesses:
-  # Register another trusted stdio MCP client here, then run ./run.sh my_agent.
-  # my_agent:
-  #   type: external
-  #   command: [python, ./agents/my_agent.py]
-  #   model: DeepSeek-V4.1-Flash
-  #   base_url: ${PJLAB_BASE_URL}
-  #   api_key: ${PJLAB_API_KEY}
-  #   max_tokens: 16384
-  #   env:
-  #     MY_AGENT_MODE: benchmark
-  dataelf: &pi_model
-    context_window: null      # Pi model context window in tokens. Set to the deployed model metadata.
-    max_tokens: 32768
-    model: ""                 # Required, e.g. provider/model from Pi's configured models.
-    # For a gateway configured entirely here, set base_url and api_key together.
-    # base_url: https://your-gateway.example/v1
-    # api_key: ${PJLAB_API_KEY}
-    # api: openai-completions
-  pi:
-    <<: *pi_model
-    context_window: 262144    # Fallback for Pi when the model API does not report its total context.
-  deepseekharness:
-    model: deepseek-v4-flash
-    api_key: ${DEEPSEEK_API_KEY}  # Or put the key directly in private run.yaml.
-    base_url: null            # Official service by default. Custom gateways need the Messages API.
-
-runtime:
-  market_data_concurrency: 8  # Maximum in-flight market reads across two processes per run.
-  dataelf_bin: dataelf
-  pi_bin: pi
-  dsh_bin: dsh
-  pi_agent_dir: null          # Optional existing Pi profile.
-  dataelf_cwd: null           # Optional DataElf checkout.
-  node_bin_dir: null          # Optional directory containing node.
-  no_proxy_extra: localhost,127.0.0.1
-
-research_image_v2: quant-bench-research:2
+# Paths are relative to this file. Set QUANT_BENCH_PI_MODEL to a configured provider/model.
 snapshots:
-  cn: ../quant-bench-data/snapshots/v2.0-cn-full
-  us: ../quant-bench-data/snapshots/v2.0.1-us-sp500-vwap
+  cn: ./data/cn-wf1
+runs_dir: ./runs
+harnesses:
+  pi:
+    type: pi
+    model: ${QUANT_BENCH_PI_MODEL}
+    max_tokens: 32768
+matrix:
+  - tasks: [factor_cn_1d_easy]
+    windows: [1]
+    methods: [pi]
 
-# 启用前应在目标集群执行 docs/gpu-prediction.md 中的隔离与回传验收。
+# Optional training scheduler settings. Replace the site-specific placeholders before enabling GPU.
 gpu:
   enabled: false
   backend: h_cluster
@@ -77,14 +27,13 @@ gpu:
     h_cluster:
       type: cli
       scheduler: rjob
-      runtime_note: 'GPU image includes NumPy, pandas and the CUDA driver. PyTorch is unavailable on this image.'
       id_is_name: true
       root: runs/gpu-jobs
       storage_uri: gpfs://gpfs1/PROJECT/quant-bench/runs/gpu-jobs
       params:
-        namespace: ailab-safeshared
-        charged_group: safeshared_gpu
-        image: registry.h.pjlab.org.cn/ailab/ml-base:22.04-pjlab-20251117
+        namespace: YOUR_NAMESPACE
+        charged_group: YOUR_QUOTA_GROUP
+        image: YOUR_TRAINING_IMAGE
       commands:
         submit: [rjob, submit, '--name={name}', '--metadata-name={name}', '--namespace={namespace}',
                  '--charged-group={charged_group}', --private-machine=group, --gpu=1, --cpu=2, --memory=8192,

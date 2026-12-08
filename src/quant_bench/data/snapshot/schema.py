@@ -147,6 +147,11 @@ class SnapshotManifest(StrictModel):
     snapshot_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
+def market_table_dir(root: Path) -> Path:
+    """The aggregate market can store its tables alongside the index directories."""
+    return root if (root / "market_daily.parquet").is_file() else root / "market"
+
+
 def sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as stream:

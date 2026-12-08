@@ -11,14 +11,13 @@ import pandas as pd
 
 from quant_bench.contracts import Trading
 from quant_bench.data.session import Session
-from quant_bench.evaluation.controls import ridge_signals
+from ridge_reference import ridge_signals
 from quant_bench.evaluation.metrics import open_to_open_returns
-from quant_bench.evaluation.pipeline import score_submission
+from quant_bench.evaluation import score_submission
 from quant_bench.evaluation.portfolio import score
 from quant_bench.evaluation.prediction import batches
 from quant_bench.research.protocol import instructions
-from scripts.factor_report import trading_summary
-from scripts.factor_returns import portfolio_returns, write_trading_table
+from quant_bench.evaluation.factor_returns import portfolio_returns
 from test_v3 import fixture, sample, set_prices
 
 
@@ -36,15 +35,15 @@ class HoldingPeriodTest(unittest.TestCase):
         def decide(day, state, limits, signal):
             calls.append(day)
             return {"a":.5, "b":.5}
-        r = score(None, self.panel, self.period, self.rules, strategy=decide, rebalance_every=5)
+        r = score(decide, self.panel, self.period, self.rules,  rebalance_every=5)
         self.assertEqual(calls, list(self.dates[:11:5]))
         self.assertAlmostEqual(r["mean_turnover"], 1/11)
         self.assertAlmostEqual(r["arr"], 0.)
-        daily = score(None, self.panel, self.period, self.rules, strategy=decide)
+        daily = score(decide, self.panel, self.period, self.rules)
         self.assertGreater(daily["mean_turnover"], r["mean_turnover"])
         for cadence in (True, 1.5, 0, -1):
             with self.assertRaises(ValueError):
-                score(None, self.panel, self.period, self.rules, strategy=decide, rebalance_every=cadence)
+                score(decide, self.panel, self.period, self.rules,  rebalance_every=cadence)
 
     def test_forced_exit_during_hold_retries_on_next_session(self):
         self.panel.loc[("a",slice(self.dates[2],None)), "in_universe"] = False
@@ -55,7 +54,7 @@ class HoldingPeriodTest(unittest.TestCase):
                 return {"a":1.}
             self.assertAlmostEqual(state["cash"], 120.)
             return {}
-        r = score(None, self.panel, self.period, self.rules, strategy=decide, rebalance_every=5)
+        r = score(decide, self.panel, self.period, self.rules,  rebalance_every=5)
         self.assertAlmostEqual(r["mean_turnover"], 2/11)
         self.assertEqual(r["unliquidated_exits"], {})
 
@@ -74,14 +73,7 @@ class HoldingPeriodTest(unittest.TestCase):
         task.horizon = 1
         one, = portfolio_returns(session, task, "$close")
         self.assertNotIn("five_day", one)
-        self.assertAlmostEqual(trading_summary([row]*3)["five_day_mean_active_quarter"],.4)
-        self.assertIsNone(trading_summary([one]*3)["five_day_mean_active_quarter"])
-        self.assertIsNone(trading_summary([{"net_return":0.}]*3)["mean_active_quarter"])
-        with tempfile.TemporaryDirectory() as d:
-            path = Path(d)/"trades.csv"
-            write_trading_table(path, {"test":{"model":[row]}})
-            with path.open(encoding="utf-8-sig") as f:
-                self.assertEqual([r["rebalance_every"] for r in csv.DictReader(f)], ["1","5"])
+
 
 
 class HorizonTest(unittest.TestCase):
@@ -105,7 +97,9 @@ class HorizonTest(unittest.TestCase):
             pd.testing.assert_series_equal(rows[0][2], opens.iloc[6]/opens.iloc[1]-1, check_names=False)
             self.assertEqual(len(list(batches(self.panel, bounds))), len(opens)-2)
             self.assertTrue(all(r["date"]<=req["as_of"] for _,req,_ in rows for r in req["rows"]))
-            stats = score_submission(self.task,self.session,self.root,None,stage,component="factor")
+            from quant_bench.evaluation.end_to_end import private_factors
+            import time
+            _, stats = private_factors(self.root/"factors.json",self.panel,bounds,None,time.monotonic()+20,horizon=self.task.horizon)
             self.assertEqual(stats["factors"]["level"]["valid_days"],len(rows))
             ridge = ridge_signals(self.panel,self.entries,self.task.train,bounds,horizon=5)
             self.assertEqual(list(ridge.index),list(opens.index[:-6]))
@@ -122,12 +116,14 @@ class HorizonTest(unittest.TestCase):
         for stage in ("validation", "test"):
             truth = open_to_open_returns(self.panel, getattr(self.task,stage), horizon=5)
             for kind in ("prediction","end_to_end"):
-                task = sample(kind).model_copy(update={"horizon":5})
+                task = sample(kind).model_copy(update={"horizon":5, "end_to_end_level":"hard" if kind=="end_to_end" else None})
                 session = Session(task, None, lambda *a, **k: None)
-                set_prices(session, self.panel)
-                result = score_submission(task,session,model if kind=="prediction" else self.root,
-                                          image,stage,component="prediction")
-                metrics = result if kind=="prediction" else result["model"]
+                set_prices(session, self.panel.assign(in_universe=True))
+                if kind == "prediction":
+                    from quant_bench.evaluation.prediction import score_bundle
+                    metrics = score_bundle(task, session, model, image, stage, 90)
+                else:
+                    metrics = score_submission(task,session,self.root,image,stage,component="prediction")["model"]
                 self.assertEqual(metrics["pairs"], int(truth.notna().sum().sum()))
                 pred = pd.Series({s:i/1000 for i,s in enumerate(sorted(truth.columns))})
                 self.assertAlmostEqual(metrics["mse"], float(((truth-pred)**2).stack().mean()))

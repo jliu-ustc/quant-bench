@@ -1,6 +1,7 @@
 import asyncio
 import hashlib
 import json
+import os
 import tempfile
 import unittest
 from datetime import date
@@ -9,7 +10,8 @@ from pathlib import Path
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from quant_bench.contracts import DataUnavailable
+from quant_bench.contracts import DataConflict, DataUnavailable
+from quant_bench.data.snapshot import LocalSnapshotStore
 from quant_bench.data.snapshot.schema import (
     CALENDAR_SCHEMA,
     MARKET_DAILY_SCHEMA,
@@ -31,7 +33,7 @@ from quant_bench.research.gateway import (
 )
 
 
-LIVE_V2_SNAPSHOT = Path("/mnt/shared-storage-user/evobox-share/liujiang/quant-bench-data/snapshots/v2.0-cn-full")
+LIVE_V2_SNAPSHOT = os.environ.get("QUANT_BENCH_TEST_CN_SNAPSHOT")
 
 
 class FakeMarketAdapter:
@@ -161,6 +163,53 @@ def _build_mini_v2_snapshot(root: Path) -> Path:
     )
     atomic_write_json(root / "manifest.json", manifest.model_dump(mode="json"))
     return root
+
+
+class IndexSnapshotTests(unittest.TestCase):
+    def test_membership_union_and_overlapping_quotes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for index, extra in [("csi300", "sh600001"), ("csi500", "sh600002")]:
+                leaf = _build_mini_v2_snapshot(root / index)
+                path = leaf / "manifest.json"
+                manifest = SnapshotManifest.model_validate_json(path.read_text())
+                manifest.coverage.universes = [index]
+                files = manifest.files
+                for name in ["market_daily", "universe_membership"]:
+                    rel = f"market/{name}.parquet"
+                    table = pq.read_table(leaf / rel)
+                    rows = table.to_pylist()
+                    if name == "market_daily":
+                        rows += [dict(row, symbol=extra) for row in rows]
+                    else:
+                        rows = [dict(rows[0], universe=index), dict(rows[1], universe=index, symbol=extra)]
+                    files[rel] = atomic_write_parquet(leaf / rel, pa.Table.from_pylist(rows, schema=table.schema))
+                manifest.snapshot_sha256 = compute_snapshot_sha256(files)
+                atomic_write_json(path, manifest.model_dump(mode="json"))
+
+            with LocalSnapshotStore(root, indices=("csi500", "csi300")) as store:
+                dates = store.calendar()
+                members = store.membership_panel("csi300+csi500", dates, market="cn")
+                self.assertEqual(list(members.columns), ["sh600000", "sh600001", "sh600002"])
+                self.assertTrue(members.to_numpy().all())
+                table = store.read_market_table("market_daily.parquet", columns=["volume"])
+                self.assertEqual(table.num_rows, 3 * len(dates))
+            with LocalSnapshotStore(root, indices=("csi300",)) as store:
+                self.assertEqual(store.root, root / "csi300")
+                self.assertTrue(store.query_bars("sh600002", dates[0], dates[-1], ["close"]).empty)
+            with self.assertRaises(DataUnavailable):
+                LocalSnapshotStore(root, indices=("csi300", "missing"))
+
+            # Conflicting values for the same security on the same day cannot be counted twice.
+            rel = "market/market_daily.parquet"
+            table = pq.read_table(leaf / rel)
+            rows = table.to_pylist()
+            rows[0]["volume"] += 1
+            files[rel] = atomic_write_parquet(leaf / rel, pa.Table.from_pylist(rows, schema=table.schema))
+            manifest.snapshot_sha256 = compute_snapshot_sha256(files)
+            atomic_write_json(path, manifest.model_dump(mode="json"))
+            with LocalSnapshotStore(root) as store, self.assertRaises(DataConflict):
+                store.read_market_table("market_daily.parquet", columns=["volume"])
 
 
 class TestMarketGateway(unittest.TestCase):
@@ -368,12 +417,12 @@ class TestMarketGateway(unittest.TestCase):
 
         asyncio.run(_run())
 
-    @unittest.skipUnless(LIVE_V2_SNAPSHOT.is_dir(), "v2.0-cn-full snapshot not mounted")
+    @unittest.skipUnless(LIVE_V2_SNAPSHOT, "set QUANT_BENCH_TEST_CN_SNAPSHOT to enable the live snapshot test")
     def test_live_v2_cn_full_readonly_smoke(self):
         cfg = GatewayConfig.from_cutoff_date(
             "2024-06-30",
             market="cn",
-            snapshot_path=LIVE_V2_SNAPSHOT,
+            snapshot_path=Path(LIVE_V2_SNAPSHOT),
             verify_snapshot_hashes=False,
             cache_mode="offline_only",
         )
@@ -404,3 +453,21 @@ class TestMarketGateway(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class MarketCacheConflictTest(unittest.TestCase):
+    def test_complete_request_is_immutable(self):
+        import tempfile
+        from pathlib import Path
+        from quant_bench.contracts import DataConflict
+        from quant_bench.research.gateway.cache import GatewayCache
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = GatewayCache(Path(tmp)/"cache.sqlite")
+            self.addCleanup(cache.close)
+            args = dict(kind="bars", market="us", symbol="A", params={"date":"2024-01-02"},
+                        cutoff_date="2024-01-02")
+            cache.put_market(**args, status="partial", rows=[])
+            cache.put_market(**args, status="ok", rows=[{"close":20}])
+            cache.put_market(**args, status="partial", rows=[])
+            with self.assertRaises(DataConflict):
+                cache.put_market(**args, status="ok", rows=[{"close":21}])
+            self.assertEqual(cache.get_market("bars","us","A",args["params"]), ([{"close":20}], "ok"))

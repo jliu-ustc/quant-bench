@@ -5,7 +5,7 @@ from .data.policy import FIELDS
 from .report import fingerprint
 
 TOOLS = {"submit_gpu_job", "get_gpu_job", "wait_gpu_job", "cancel_gpu_job", "list_reference_factors", "run_python", "trial", "submit_final", "search_papers", "search_news",
-         "browse_code", "read_document", "get_market_bars", "get_trading_calendar", "get_symbol_meta",
+         "browse_code", "get_financial_statements", "read_document", "get_market_bars", "get_trading_calendar", "get_symbol_meta",
          "get_universe_members", "aggregate_result", "compute_result", "summarize_market_bars"}
 
 

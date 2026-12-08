@@ -12,7 +12,7 @@ from audit_acceptance import tasks, witness
 from test_diagnosis import Panel
 from quant_bench.contracts import CandidateError, Task
 from quant_bench.evaluation import audit, audit_hard, audit_medium, audit_scenarios
-from quant_bench.evaluation.audit_levels import rates
+from quant_bench.evaluation.audit import rates
 from quant_bench.evaluation.diagnosis import rules_digest
 from quant_bench.harbor import ROOT
 from quant_bench.harbor.summary import audit_levels, summarize
@@ -40,7 +40,9 @@ class AuditLevels(unittest.TestCase):
                 self.assertEqual(len({instructions(t).replace(t.id, "id") for t in group}), 1)
                 self.assertEqual(len({rules_digest(t) for t in group}), 3)
                 for t in group:
-                    package = ROOT / "harbor/tasks" / t.id
+                    from quant_bench.harbor.tasks import public_package
+                    package = Path(self.enterContext(tempfile.TemporaryDirectory())) / t.id
+                    public_package(t, package)
                     prompt = (package / "instruction.md").read_text()
                     self.assertEqual(prompt, instructions(t))
                     self.assertEqual(t.evaluator_version, "diagnosis-audit-1" if level == "easy"
@@ -141,11 +143,11 @@ class AuditLevels(unittest.TestCase):
             path = Path(tmp) / "anonymous"
             run = path / "quantbench/runs/opaque"
             run.mkdir(parents=True)
-            (run/"task.json").write_text(t.model_dump_json())
+            self.assertFalse((run/"task.json").exists())
             (path/"config.json").write_text("{}")
             (path/"verifier").mkdir()
             (path/"verifier/result.json").write_text(json.dumps(
-                dict(status="scored", metrics=audit.results("logic", "logic", True, 1, 1))))
+                dict(status="scored", difficulty=t.diagnosis_rules.difficulty, metrics=audit.results("logic", "logic", True, 1, 1))))
             stats = summarize(Path(tmp))["audit_levels"]["medium"]
             self.assertEqual(stats["perfect"], 1)
             self.assertEqual(stats["defect_score"], 100)

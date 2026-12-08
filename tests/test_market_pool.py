@@ -13,7 +13,7 @@ from mcp.shared.exceptions import MCPError
 from mcp.types import CONNECTION_CLOSED, REQUEST_TIMEOUT
 
 from quant_bench.contracts import DataUnavailable
-from quant_bench.data.akshare_skill import MarketDataPool
+from quant_bench.data.market.akshare import MarketDataPool
 
 
 # Real stdio disconnects exercise the installed MCP client's EOF handling and process cleanup.
@@ -52,10 +52,10 @@ for raw in sys.stdin:
 class MarketPoolTests(unittest.TestCase):
     def test_ninebot_routes_only_adjusted_requests_to_baostock(self):
         from datetime import date
-        from quant_bench.data.akshare_skill import OnlineSkill
+        from quant_bench.data.market.akshare import OnlineSkill
         from quant_bench.data.policy import BARS
         for skill in (OnlineSkill(), MarketDataPool()):
-            with patch("quant_bench.data.builder.baostock_client.BaoStockClient") as cls, patch.object(skill, "_fetch_aktools") as ak:
+            with patch("quant_bench.data.market.baostock.BaoStockClient") as cls, patch.object(skill, "_fetch_aktools") as ak:
                 client = cls.return_value.__enter__.return_value
                 params = dict(symbol="sh689009", start_date="20250612", end_date="20250613")
                 skill.fetch(BARS, dict(params, adjust="hfq"))
@@ -161,7 +161,7 @@ class MarketPoolTests(unittest.TestCase):
             await asyncio.sleep(.04)
             return [name]
 
-        with patch("quant_bench.data.akshare_skill.market_client", connection), MarketDataPool(concurrency=4) as market:
+        with patch("quant_bench.data.market.akshare.market_client", connection), MarketDataPool(concurrency=4) as market:
             with patch.object(market, "_read_pages", side_effect=read), ThreadPoolExecutor(4) as executor:
                 rows = list(executor.map(lambda i: market.fetch(str(i), {}), range(4)))
             self.assertEqual(rows, [[str(i)] for i in range(4)])

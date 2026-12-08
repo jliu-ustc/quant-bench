@@ -1,7 +1,7 @@
 """Point-in-time probes. Untrusted functions receive plain market data only."""
 from ..contracts import CandidateError
 from . import audit
-from .audit_levels import allocation_ok
+from .audit import allocation_ok
 from .audit_scenarios import (decision, example, feature_inputs, probes, reference_signal,
                               validate_case)
 

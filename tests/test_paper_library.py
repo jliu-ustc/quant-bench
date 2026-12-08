@@ -17,8 +17,8 @@ from zipfile import ZipFile
 import yaml
 
 from quant_bench.contracts import CandidateError, Task
-from quant_bench.data.builder import arxiv, mineru
-from quant_bench.data.builder import paper_library as lib
+from quant_bench.data.papers import arxiv, mineru
+from quant_bench.data.papers import paper_library as lib
 from quant_bench.data.snapshot.corpus import (
     CorpusWriter,
     LocalResearchStore,
@@ -307,7 +307,7 @@ class PaperTests(unittest.TestCase):
         with patch("requests.sessions.Session.request", side_effect=AssertionError("online request")):
             for kind in ("portfolio", "factor", "prediction"):
                 # This is a corpus access test. Price-only tasks deliberately disable search.
-                task = Task.load(ROOT / "examples" / kind / "cn_daily_001.yaml")
+                task = Task.load(ROOT / "tests/fixtures/daily" / kind / "fixture.yaml")
                 self.assertIn("arxiv", task.research_sources)
                 materials = research_gateway(task, store)
                 docs = materials.search("arXiv:" + key + "v1", source="arxiv")["results"]

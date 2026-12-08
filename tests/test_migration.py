@@ -177,13 +177,14 @@ class MigrationTests(unittest.TestCase):
                              "high": 21., "low": 9.}, index=dates)
         panel = pd.concat([bars, bars], keys=["sh600000", "sz000001"], names=["symbol", "date"])
         rules = Trading(initial_cash=100, max_weight=.8, max_turnover=2, buy_fee=0, sell_fee=0)
-        strategy = """def weights(s):
- if s['date'] == '2024-01-01':
-    return {'sh600000': .75, 'sz000001': .25}
- assert abs(s['cash']) < 1e-8
- assert abs(s['weights']['sh600000'] - .75) < 1e-8
- return {}"""
-        metrics = score(strategy, panel, (dates[0], dates[-1]), rules)
+        def strategy(day, s, limits, signals):
+            if str(day.date()) == '2024-01-01':
+               return {'sh600000': .75, 'sz000001': .25}
+            assert abs(s['cash']) < 1e-8
+            assert abs(s['weights']['sh600000'] - .75) < 1e-8
+            return {}
+        terminal = panel.xs(dates[-1], level="date").assign(date=dates[-1]+pd.Timedelta(days=1)).set_index("date",append=True)
+        metrics = score(strategy, pd.concat([panel,terminal]).sort_index(), (dates[0], dates[-1]+pd.Timedelta(days=1)), rules)
         # Buy 100 at the doubled open, mark at 50, sell for 50 the next day.
         self.assertAlmostEqual(metrics["mean_turnover"], 1)
         self.assertAlmostEqual(metrics["mdd"], .5)

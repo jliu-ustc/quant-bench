@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 from quant_bench.contracts import CandidateError, Task
-from quant_bench.data.builder.corpus import split_research
+from quant_bench.data.corpus import split_research
 from quant_bench.data.snapshot.corpus import CorpusWriter, LocalResearchStore
 from test_benchmark import sample
 

@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from test_benchmark import TestSkill, sample
-from quant_bench.agent.dataelf import read_pi_log
+from quant_bench.agent.logs import read_pi_log
 from quant_bench.contracts import CandidateError, DataUnavailable
 from quant_bench.report import fingerprint
 from quant_bench.runner import Run

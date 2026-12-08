@@ -1,0 +1,39 @@
+---
+version: 2
+id: diagnosis_us_406
+kind: diagnosis
+market: us
+objective: Audit the following strategy. Each score is the population standard deviation
+  of the most recent three daily simple returns ending at today's close, floored at
+  0.0001. Normalize reciprocal scores to sum to one, then cap each weight at max_weight.
+  Leave any excess in cash. Take the largest common step from actual weights toward
+  those targets under max_turnover.
+universe: sp500
+train:
+- 2024-10-01
+- 2025-03-31
+validation:
+- 2025-04-01
+- 2025-06-30
+test:
+- 2025-07-01
+- 2025-09-30
+signal_time: after_close_America/New_York
+horizon: 1
+adjustment:
+  research: hfq
+max_trials: 5
+max_python_calls: 30
+timeout_seconds: 5000
+grading_seconds: 600
+model_step_seconds: 30
+strategy_step_seconds: 15
+portfolio:
+  price_limits: ignore
+  initial_cash: 1000000
+  max_weight: 0.4
+  max_turnover: 0.4
+  buy_fee: 0.0005
+  sell_fee: 0.0015
+diagnosis: audit
+verifier: audit

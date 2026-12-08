@@ -15,7 +15,7 @@ from quant_bench.research.protocol import instructions
 from quant_bench.data.policy import CALENDAR
 from quant_bench.data.session import Session
 from quant_bench.evaluation import evaluate
-from quant_bench.evaluation.execution import Worker
+from quant_bench.evaluation.drivers.execution import Worker
 from quant_bench.evaluation.factor import formula
 from quant_bench.evaluation.metrics import rank_metrics, performance
 from quant_bench.report import Report, summarize_usage
@@ -69,7 +69,7 @@ class BenchmarkTests(unittest.TestCase):
     def test_public_tasks_load_with_distinct_ids(self):
         ids = set()
         for kind in ("factor", "portfolio", "prediction", "diagnosis", "end_to_end"):
-            files = sorted(p for group in ("tasks", "examples") for p in (ROOT/group/kind).glob("*.yaml"))
+            files = sorted(p for group in ("tasks", "examples") for p in (ROOT/group/kind).glob("*/task.yaml"))
             self.assertTrue(files, kind)
             for path in files:
                 with self.subTest(path=path.name):
@@ -79,21 +79,10 @@ class BenchmarkTests(unittest.TestCase):
                     ids.add(task.id)
 
     def test_graded_matrices_exclude_examples(self):
-        from quant_bench.harbor import load_json, package_id, task_source
-        official = set((ROOT / "tasks").rglob("*.yaml"))
-        examples = set((ROOT / "examples").rglob("*.yaml"))
-        self.assertTrue(examples)
-        published = set()
-        for name in ("harbor-audit-18", "harbor-factor-12"):
-            for row in load_json(ROOT / "harbor" / (name + ".json"))["tasks"]:
-                path = task_source(package_id(ROOT / row["path"]))
-                self.assertIn(path, official)
-                published.add(path)
-        self.assertEqual(published, {p for p in official if p.parent.name in ("factor", "diagnosis")})
-        for path in examples:
-            old = ROOT / "tasks" / path.relative_to(ROOT / "examples")
-            self.assertFalse(old.exists())
-            self.assertEqual(Task.load(old).model_dump(), Task.load(path).model_dump())
+        from quant_bench.harbor.matrix import task_path
+        for path in (ROOT / "tasks").glob("*/*/task.yaml"):
+            self.assertEqual(task_path(path.parent.name, ROOT), path)
+        self.assertEqual(len(list((ROOT / "tasks").glob("*/*/task.yaml"))), 66)
 
     def test_public_price_and_submission_instructions(self):
         for kind in ("factor", "portfolio", "prediction"):
@@ -131,7 +120,7 @@ class BenchmarkTests(unittest.TestCase):
                 run = Run(sample(kind), TestSkill(), root)
                 self.assertRegex(run.report.path.name, rf"^{kind}_[0-9]{{8}}_[0-9]{{6}}$")
                 run.finish("no_submission")
-            self.assertEqual(summarize_usage(Path(root))["runs_with_result"], 5)
+            self.assertEqual(summarize_usage(Path(root))["runs_with_result"], 2)
             self.assertTrue(legacy.is_dir())
 
     def test_concurrent_run_names_are_unique_without_suffixes(self):
@@ -147,7 +136,8 @@ class BenchmarkTests(unittest.TestCase):
             self.assertEqual(len(set(paths)), 3)
             for path in paths:
                 self.assertRegex(path.name, r"^factor_[0-9]{8}_[0-9]{6}$")
-                self.assertTrue((path / "task.json").is_file())
+                self.assertTrue(path.is_dir())
+                self.assertFalse((path / "task.json").exists())
 
     def test_budget_freeze_and_retry(self):
         with tempfile.TemporaryDirectory() as root:
@@ -163,7 +153,7 @@ class BenchmarkTests(unittest.TestCase):
             with self.assertRaises(CandidateError):
                 run.dispatch("submit_final", {"source":"$volume"},"another")
             result=run.finish("completed")
-            self.assertEqual(result["status"],"scored")
+            self.assertEqual(result["status"],"submitted")
             self.assertEqual(result["trial_count"],5)
 
     def test_factor_eligibility_is_recomputed_on_hidden_labels(self):
@@ -196,10 +186,11 @@ class BenchmarkTests(unittest.TestCase):
                 self.assertEqual(run.dispatch("submit_final", submission, "final"), {"status": "frozen"})
                 self.assertNotIn("test", run.session.partitions)
                 result = run.finish("completed")
-                self.assertEqual(result, json.loads((run.report.path / "result.json").read_text()))
+                self.assertFalse((run.report.path / "result.json").exists())
                 self.assertEqual(result["trial_count"], 0 if direct else 2)
-                self.assertEqual(result["status"], "scored")
-                metrics = result["metrics"]
+                self.assertEqual(result["status"], "submitted")
+                source = json.loads((run.report.path/"submission/factor.json").read_text())["source"]
+                metrics = run.score(source, "test")
                 self.assertEqual(metrics["eligibility"], "ineligible")
                 self.assertEqual(metrics["pairs"], metrics["eligible_pairs"])
                 self.assertGreater(metrics["eligible_days"], 0)
@@ -294,21 +285,16 @@ class BenchmarkTests(unittest.TestCase):
                 else:
                     args, scorer = {'source':'$close'}, 'quant_bench.runner.evaluate'
                 run.dispatch('submit_final',args,'freeze')
-                artifact = run.report.path/'submissions/final.json'
+                artifact = run.report.path/"submission"/("predict.py" if kind == "prediction" else "factor.json")
                 before = artifact.read_bytes()
-                with patch(scorer,side_effect=DataUnavailable('hidden calendar offline')) as score:
-                    result = run.finish('completed')
-                    self.assertIs(run.finish('completed'),result)
-                    score.assert_called_once()
-                self.assertEqual((result['status'],result['submitted'],result['scoring_status'],result['failure_stage']),
-                                 ('data_unavailable',True,'failed','hidden_scoring'))
-                self.assertEqual(run.report.path/result['final'],artifact)
-                self.assertEqual(artifact.read_bytes(),before)
-                self.assertEqual(json.loads((run.report.path/'result.json').read_text()),result)
-                self.assertNotIn('metrics',result)
-                if kind == 'prediction':
-                    self.assertEqual((run.report.path/result['bundle']/'predict.py').read_text(),'# frozen')
-                    self.assertEqual((result['candidate'],result['sha256'],result['image']), (1,'test-digest','test-image'))
+                with patch(scorer, side_effect=DataUnavailable("hidden calendar offline")) as score:
+                    result = run.finish("completed")
+                    self.assertIs(run.finish("completed"), result)
+                    score.assert_not_called()
+                self.assertEqual((result["status"], result["submitted"], result["scoring_status"]),
+                                 ("submitted", True, "not_started"))
+                self.assertEqual(artifact.read_bytes(), before)
+                self.assertNotIn("metrics", result)
 
     def test_visibility_and_full_table(self):
         task=sample("factor")
@@ -364,7 +350,8 @@ class BenchmarkTests(unittest.TestCase):
     def test_portfolio_strategy(self):
         task = sample("portfolio")
         data = Session(task, TestSkill(), lambda *a, **kw: None)
-        metrics = evaluate(task, data, "def weights(state): return {s:0.1 for s in state['weights']}", "validation")
+        from quant_bench.evaluation.portfolio import score
+        metrics = score(lambda day,s,r,f: dict.fromkeys(s["weights"],.1), data.history("validation"), task.validation, task.portfolio)
         self.assertIn("mdd", metrics)
 
     def test_candidate_execution_isolation(self):
@@ -378,4 +365,5 @@ class BenchmarkTests(unittest.TestCase):
         with self.assertRaises(CandidateError):
             formula("Ref($close, -1)",session.partition("train"))
         with self.assertRaises(CandidateError):
-            evaluate(task,session,"def weights(s):return {k:1 for k in s['weights']}","validation")
+            from quant_bench.evaluation.portfolio import score
+            score(lambda day,s,r,f: dict.fromkeys(s["weights"],1),session.history("validation"),task.validation,task.portfolio)

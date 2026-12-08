@@ -13,11 +13,10 @@ from typing import Any, Protocol
 
 import numpy as np
 import pandas as pd
-import pyarrow.parquet as pq
 import requests
 
 from quant_bench.contracts import CandidateError, DataUnavailable
-from quant_bench.data.akshare_skill import data_proxy_env
+from quant_bench.data.market.akshare import data_proxy_env
 from quant_bench.data.research_material import child_env
 from quant_bench.data.snapshot.store import LocalSnapshotStore
 from .auditor import (
@@ -29,7 +28,7 @@ from .auditor import (
 )
 from .cache import GatewayCache
 from .config import AuditRejection, GatewayConfig
-from .verifier import AuditLogger
+from quant_bench.research.gateway.documents import AuditLogger
 
 
 class MarketUpstreamAdapter(Protocol):
@@ -473,8 +472,8 @@ class MarketGateway:
             "no_price_limit",
             "suspended",
         ]
-        table = pq.read_table(
-            store.root / "market" / "market_daily.parquet",
+        table = store.read_market_table(
+            "market_daily.parquet",
             columns=pq_cols,
             filters=[
                 ("market", "==", req.market),
@@ -698,7 +697,7 @@ class MarketGateway:
         return {"value": value if math.isfinite(value) else None}
 
     def compute_result(self, result_id: str, source: str) -> dict:
-        from quant_bench.evaluation.execution import Worker
+        from quant_bench.evaluation.drivers.execution import Worker
 
         rec = self._bar_handles.get(result_id)
         if rec is None:

@@ -18,7 +18,7 @@ from .audit_reference import RULES, public_case
 from .portfolio import _targets
 from .strategy import remaining
 
-DRIVER = Path(__file__).parents[1] / "research/audit_worker.py"
+DRIVER = Path(__file__).parents[1] / "evaluation/drivers/audit_worker.py"
 
 
 def unique_keys(pairs):
@@ -260,6 +260,8 @@ def public_trial(task, root, image, deadline, predicted):
 
 
 def score_audit(task, session, root, image, stage, deadline):
+    if task.diagnosis_rules.difficulty != "easy":
+        return score_advanced(task, session, root, image, stage, deadline)
     predicted = verdict(root)
     if stage == "validation":
         return public_trial(task, root, image, deadline, predicted)
@@ -290,3 +292,54 @@ def score_audit(task, session, root, image, stage, deadline):
     except CandidateError:
         fix, preserve = 0., 0.
     return results(truth, predicted, proof, fix, preserve)
+
+
+def allocation_ok(task, invoke, signal, account, expected):
+    actual = invoke(scores=signal, weights=account, constraints=task.portfolio.model_dump())
+    weights = account["weights"] if task.diagnosis_rules.difficulty == "hard" else account
+    if not legal_weights(expected, weights, task.portfolio):
+        raise RuntimeError("invalid reference allocation")
+    return legal_weights(actual, weights, task.portfolio) and all(
+        close(actual.get(s, 0.), expected[s]) for s in weights)
+
+
+def rates(groups, truth):
+    # Count scenarios, not days. Both faulty components and unaffected behavior
+    # must be exercised. The control must pass every group.
+    if set(groups) != {"logic", "leakage", "normal"} or not all(groups.values()):
+        raise RuntimeError("empty diagnostic test group")
+    focus = "leakage" if truth == "leakage" else "logic"
+    regression = [v for kind, checks in groups.items() if kind != focus for v in checks]
+    return mean(groups[focus]), mean(regression)
+
+
+def score_advanced(task, session, root, image, stage, deadline):
+    if task.diagnosis_rules.difficulty == "medium":
+        from . import audit_medium as suite
+    else:
+        from . import audit_hard as suite
+    predicted = verdict(root)
+    if stage == "validation":
+        return suite.public_trial(task, root, image, deadline, predicted)
+    truth = task.diagnosis_rules.truth
+    if truth == "clean":
+        with original(task, image, deadline) as baseline_invoke:
+            if rates(suite.behavior(task, baseline_invoke, session), truth) != (1., 1.):
+                raise RuntimeError("invalid clean baseline")
+        return results(truth, predicted)
+    if predicted == "clean":
+        return results(truth, predicted)
+    reproduced = False
+    try:
+        case = suite.validate_case(task, document(root / "witness.json"))
+    except CandidateError:
+        pass  # An absent or illegal witness forfeits only W.
+    else:
+        with original(task, image, deadline) as baseline_invoke:
+            reproduced = suite.reproduces(task, baseline_invoke, case)
+    try:
+        with worker(image, root, deadline, task.strategy_step_seconds) as invoke:
+            fix, preserve = rates(suite.behavior(task, invoke, session), truth)
+    except CandidateError:
+        fix, preserve = 0., 0.
+    return results(truth, predicted, reproduced, fix, preserve)

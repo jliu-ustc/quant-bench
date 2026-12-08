@@ -1,0 +1,42 @@
+---
+version: 2
+id: diagnosis_cn_195
+kind: diagnosis
+market: cn
+objective: Audit the following strategy. For each symbol, raw momentum is today's
+  close divided by the trailing four-close arithmetic mean including today, minus
+  one. Cap today's momentum at the 90th percentile of that symbol's raw momentum observations
+  from the first valid day through today. Use linear interpolation at zero-based sorted
+  position 0.9*(n-1), including n=1. Rank capped values descending, breaking ties
+  by ascending symbol. Aim for 40% per top-two name subject to max_weight and zero
+  elsewhere. Move from current weights toward these goals by the largest common step
+  allowed by max_turnover, keeping residual cash.
+universe: csi300+csi500
+train:
+- 2024-10-01
+- 2025-03-31
+validation:
+- 2025-04-01
+- 2025-06-30
+test:
+- 2025-07-01
+- 2025-09-30
+signal_time: after_close_Asia/Shanghai
+horizon: 1
+adjustment:
+  research: hfq
+max_trials: 5
+max_python_calls: 30
+timeout_seconds: 5000
+grading_seconds: 600
+model_step_seconds: 30
+strategy_step_seconds: 15
+portfolio:
+  price_limits: directional
+  initial_cash: 1000000
+  max_weight: 0.4
+  max_turnover: 0.4
+  buy_fee: 0.0005
+  sell_fee: 0.0015
+diagnosis: audit
+verifier: audit

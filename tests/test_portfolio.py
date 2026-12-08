@@ -2,7 +2,14 @@ import math
 import unittest
 import pandas as pd
 from quant_bench.contracts import Trading, MissingCapability
-from quant_bench.evaluation.portfolio import score
+from quant_bench.evaluation.portfolio import score as backtest
+
+
+def score(strategy, panel, period, rules):
+    # All supplied sessions are decision or execution observations. Add the terminal valuation.
+    end = pd.Timestamp(period[1])
+    terminal = panel.xs(end, level="date").assign(date=end+pd.Timedelta(days=1)).set_index("date",append=True)
+    return backtest(strategy, pd.concat([panel,terminal]).sort_index(), (period[0],end+pd.Timedelta(days=1)), rules)
 
 
 class ExecutionTest(unittest.TestCase):
@@ -16,14 +23,14 @@ class ExecutionTest(unittest.TestCase):
         self.panel = pd.concat([rows],keys=["sh600000"],names=["symbol","date"])
         self.period = (dates[0].date(),dates[-1].date())
         self.rules = Trading(initial_cash=100,max_weight=1,max_turnover=2,buy_fee=.01,sell_fee=.01)
-        self.order = "def weights(s): return {'sh600000': 0.5 if s['date']=='2024-01-01' else 0}"
+        self.order = lambda day, state, limits, signals: {next(iter(state["weights"])): .5 if day.day == 1 else 0.}
 
     def test_next_open_weights_and_fees(self):
         result=score(self.order,self.panel,self.period,self.rules)
         sale = 50 * 11 / 12
         self.assertAlmostEqual(result["arr"], ((49.5 + sale * .99) / 100) ** 126 - 1)
         self.assertAlmostEqual(result["mean_turnover"], (.5 + sale / (49.5 + sale)) / 2)
-        self.assertAlmostEqual(result["mdd"], 1 - (49.5 + 50 * 10 / 12) / 100)
+        self.assertAlmostEqual(result["mdd"], 1 - (49.5 + sale * .99) / 100)
 
     def test_blocked_sale_cannot_fund_another_stock(self):
         days = pd.date_range("2024-01-01", periods=4)
@@ -31,11 +38,11 @@ class ExecutionTest(unittest.TestCase):
                               "limit_down": [4., 4., 5., 4.]}, index=days)
         second = first.assign(raw_open=8., limit_down=7.)
         panel = pd.concat({"a": first, "b": second}, names=["symbol", "date"])
-        source = """def weights(s):
- if s['date'] == '2024-01-01': return {'a': 1}
- if s['date'] == '2024-01-03':
-    assert abs(s['weights']['a']-1) < 1e-9 and s['weights']['b'] == 0 and s['cash'] == 0
- return {'b': 1}"""
+        def source(day, s, limits, signals):
+            if str(day.date()) == '2024-01-01': return {'a': 1}
+            if str(day.date()) == '2024-01-03':
+               assert abs(s['weights']['a']-1) < 1e-9 and s['weights']['b'] == 0 and s['cash'] == 0
+            return {'b': 1}
         rules = self.rules.model_copy(update={"buy_fee": 0, "sell_fee": 0, "price_limits": "directional"})
         result = score(source, panel, (days[0], days[-1]), rules)
         self.assertEqual(result["arr"], 0.)
@@ -45,11 +52,11 @@ class ExecutionTest(unittest.TestCase):
         days = pd.date_range("2024-01-01", periods=3)
         stock = pd.DataFrame({"open": 10., "close": 10., "volume": 100}, index=days)
         panel = pd.concat({"a": stock, "b": stock}, names=["symbol", "date"])
-        source = """def weights(s):
- if s['date'] == '2024-01-01': return {'a': .25, 'b': .75}
- assert abs(s['weights']['a']-.25) < 1e-9 and abs(s['weights']['b']-.75) < 1e-9
- assert abs(s['cash']) < 1e-9
- return s['weights']"""
+        def source(day, s, limits, signals):
+            if str(day.date()) == '2024-01-01': return {'a': .25, 'b': .75}
+            assert abs(s['weights']['a']-.25) < 1e-9 and abs(s['weights']['b']-.75) < 1e-9
+            assert abs(s['cash']) < 1e-9
+            return s['weights']
         result = score(source, panel, (days[0], days[-1]), self.rules)
         self.assertAlmostEqual(result["mean_turnover"], 1 / 1.01 / 2)
         self.assertAlmostEqual(result["mdd"], 1 - 1 / 1.01)
@@ -97,16 +104,16 @@ class ExecutionTest(unittest.TestCase):
         days = pd.date_range("2024-01-01", periods=4)
         stock = pd.DataFrame({"open": 13.7, "close": 13.7, "volume": 100}, index=days)
         panel = pd.concat({"a": stock}, names=["symbol", "date"])
-        source = """def weights(s):
- if s['date'] == '2024-01-01': return {'a': 1e-8}
- if s['date'] == '2024-01-02': assert 0 < s['weights']['a'] < 2e-8
- if s['date'] == '2024-01-03': assert s['weights']['a'] == 0.0
- return {}"""
+        def source(day, s, limits, signals):
+            if str(day.date()) == '2024-01-01': return {'a': 1e-8}
+            if str(day.date()) == '2024-01-02': assert 0 < s['weights']['a'] < 2e-8
+            if str(day.date()) == '2024-01-03': assert s['weights']['a'] == 0.0
+            return {}
         score(source, panel, (days[0], days[-1]), self.rules)
 
     def test_optional_limits_on_new_symbol(self):
         bars = self.panel.rename(index={"sh600000": "sz300001"}, level="symbol").drop(columns=["limit_up", "limit_down"])
-        order = self.order.replace("sh600000", "sz300001")
+        order = self.order
         rules = self.rules.model_copy(update={"price_limits": "directional"})
         full = score(order, bars, self.period, self.rules)["mean_turnover"]
         # Executions at 12 (buy) and 11 (sell). A missing side never blocks the opposite order.
@@ -162,7 +169,7 @@ class ExecutionTest(unittest.TestCase):
     def test_missing_quote_only_matters_to_an_order(self):
         bars = self.panel.copy()
         bars.loc[bars.index[1], :] = float("nan")
-        cash = score("def weights(s): return {}", bars, self.period, self.rules)
+        cash = score(lambda *args: {}, bars, self.period, self.rules)
         self.assertEqual(cash["mean_turnover"], 0)
         with self.assertRaisesRegex(MissingCapability, "sh600000 2024-01-02: missing valid execution open"):
             score(self.order, bars, self.period, self.rules)

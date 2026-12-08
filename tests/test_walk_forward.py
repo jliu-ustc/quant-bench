@@ -10,18 +10,17 @@ import pandas as pd
 from quant_bench.contracts import Task
 from quant_bench.evaluation.metrics import open_to_open_returns
 from quant_bench.evaluation.mining import validate_expression
-from quant_bench.grading import load_grading_task
+from quant_bench.harbor.matrix import freeze
 from quant_bench.harbor import ROOT
 from quant_bench.research.protocol import instructions
 from quant_bench.walk_forward import expand, aggregate
-from scripts.factor_search import (METHODS, alpha158, genetic_programming, grid, ridge,
-                                   select, shortlist, train_ic)
+from quant_bench.baselines.factor import METHODS, alpha158, genetic_programming, grid, ridge, select, shortlist, train_ic
 
 
 class WalkForwardTests(unittest.TestCase):
     def test_calendar_and_scope(self):
         for kind in ("factor", "prediction", "portfolio", "end_to_end", "diagnosis"):
-            task = Task.load(ROOT / f"examples/{kind}/cn_daily_001.yaml")
+            task = Task.load(next((ROOT / "tasks" / kind).glob("*_cn_*/task.yaml")))
             self.assertEqual(expand(task, fixed=True), [task])
             folds = expand(task)
             if kind == "diagnosis":
@@ -40,11 +39,11 @@ class WalkForwardTests(unittest.TestCase):
                 self.assertEqual(expand(t), [t])
             task.python_call_timeout_seconds = 900
             self.assertEqual(expand(task)[1].python_call_timeout_seconds, 900)
-        legacy = Task.load(ROOT / "examples/factor/cn_next_day_rank_001.yaml")
+        legacy = Task.load(ROOT / "tests/tasks/factor/cn_001.yaml")
         self.assertEqual(expand(legacy), [legacy])
 
     def test_reference_cutoff_and_replay(self):
-        base = ROOT / "tasks/factor/cn_5d_hard.yaml"
+        base = ROOT / "tasks/factor/factor_cn_5d_hard/task.yaml"
         task = Task.load(base)
         for fold in expand(task):
             self.assertEqual(fold.reference_library.document["selected_through"], "2024-12-31")
@@ -54,9 +53,8 @@ class WalkForwardTests(unittest.TestCase):
             self.assertNotIn(str(fold.test[1]), instructions(fold))
             with tempfile.TemporaryDirectory() as directory:
                 path = Path(directory)
-                (path / "task.json").write_text(fold.model_dump_json())
-                (path / "reference-library.json").write_text(json.dumps(fold.reference_library.document))
-                replay = load_grading_task(base, path)
+                freeze(fold, path / fold.id)
+                replay = Task.load(path / fold.id / "task.yaml")
                 self.assertEqual(replay.reference_library.digest, fold.reference_library.digest)
                 self.assertEqual(replay.test, fold.test)
         self.assertEqual(task.reference_library.document["selected_through"], "2025-03-31")
@@ -149,7 +147,7 @@ class MechanicalTests(unittest.TestCase):
 
 class VwapTests(unittest.TestCase):
     def test_vendor_consistency(self):
-        from scripts.us_vwap_audit import compare
+        from quant_bench.data.snapshot.verify import compare_raw_vwap as compare
         missing = pd.DataFrame(dict(symbol=list("ABCD"),date=pd.Timestamp("2024-03-01"),
                                     raw_open=10.,raw_high=11.,raw_low=9.,raw_close=10.,volume=200.))
         quotes = pd.DataFrame(dict(ts_code=list("ABC"),trade_date="20240301",open=10.,high=11.,low=9.,

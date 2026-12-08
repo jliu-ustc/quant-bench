@@ -92,7 +92,7 @@ class LibraryTests(unittest.TestCase):
 
     def test_absent_snapshot_skips_library_even_with_admission_and_store(self):
         config = self.task.model_dump(mode="json", exclude={"factor_library_path"})
-        path = self.root / "task.yaml"
+        path = self.root / "fixture.yaml"
         for fields in ({}, {"factor_library_path": None}):
             path.write_text(json.dumps({**config, **fields}))
             current = Task.load(path)
@@ -104,7 +104,7 @@ class LibraryTests(unittest.TestCase):
                 self.assertNotIn("library_similarity", run.dispatch("trial", {"source": SOURCE}, "trial")["metrics"])
                 run.dispatch("submit_final", {"source": SOURCE}, "submit")
                 result = run.finish("completed")
-            self.assertEqual(result["status"], "scored")
+            self.assertEqual(result["status"], "submitted")
             self.assertNotIn("library_version", result)
             self.assertFalse((run.report.path / "factor-screening.json").exists())
             self.assertFalse(self.lib.root.exists())
@@ -122,7 +122,7 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(["wick", "r2"], [f["id"] for f in run.dispatch("list_reference_factors", {}, "list")["factors"]])
         run.dispatch("submit_final", {"source": SOURCE}, "submit")
         result = run.finish("completed")
-        self.assertAlmostEqual(result["metrics"]["library_similarity"]["nearest"]["correlation"], 1)
+        self.assertAlmostEqual(run.score(run.final, "test")["library_similarity"]["nearest"]["correlation"], 1)
         self.assertNotIn("publication", result)
         self.assertFalse(self.lib.root.exists())
 
@@ -145,12 +145,11 @@ class LibraryTests(unittest.TestCase):
         run.dispatch("submit_final", {"candidate": trial["candidate"]}, "freeze")
         result = run.finish("completed")
         self.assertEqual(result["evaluator"], "factor-library-2-hfq")
-        self.assertEqual(result["factor_library_rules"], {"min_valid_days": 50})
-        screening = read(run.report.path / result["factor_screening"])
+        self.assertEqual(run.task.factor_library_rules.min_valid_days, 50)
         decision = self.lib.publish("perfect", self.skill)["decisions"][run.report.path.name]
         self.assertEqual(decision["status"], "added")
-        self.assertEqual(screening["validation"], trial["metrics"])
-        for metrics in (result["metrics"], screening["validation"], screening["admission"],
+        self.assertEqual(decision["validation"], trial["metrics"])
+        for metrics in (run.score(run.final,"test"),
                         decision["validation"], decision["admission"]):
             self.assertAlmostEqual(metrics["ic"], 1)
             self.assertAlmostEqual(metrics["rank_ic"], 1)
@@ -188,15 +187,6 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(old_evidence["status"], "added")
         self.assertGreater(old_evidence["admission"]["icir"], 1e10)
         self.assertNotIn("ic_daily_std", old_evidence["admission"])
-        old_report = self.root / "runs/historical"
-        old_report.mkdir()
-        (old_report / "result.json").write_text(json.dumps(dict(
-            result, evaluator=batch["contract"]["evaluator"], metrics=old_evidence["admission"])))
-        groups = summarize_usage(self.root / "runs", include_scores=True)["scores_by_task_and_evaluator"][self.task.id]
-        for version, expected in [(result["evaluator"], 0), ("factor-library-1-hfq", old_evidence["admission"]["icir"])]:
-            group = groups[version]["by_library_version"][result["library_version"]]
-            self.assertEqual(group["metrics"]["icir"], {"runs": 1, "mean": expected})
-
     def test_quarterly_defaults_and_rule_boundaries(self):
         task_data = self.task.model_dump(mode="json")
         self.assertEqual([task_data[p] for p in self.task.periods], [
@@ -309,8 +299,8 @@ class LibraryTests(unittest.TestCase):
                 receipt = run.dispatch("submit_final",{"source":source},"freeze")
                 self.assertEqual(receipt, run.dispatch("submit_final",{"source":source},"freeze"))
                 result = run.finish("completed")
-                self.assertEqual(result["status"],"scored")
-                hidden[source] = result["metrics"]["rank_ic"]
+                self.assertEqual(result["status"],"submitted")
+                hidden[source] = run.score(run.final,"test")["rank_ic"]
             skill.bar_ends.clear()
             import quant_bench.factor_library as library
             real_save = library.save
@@ -358,8 +348,7 @@ class LibraryTests(unittest.TestCase):
         old_again = self.start("historical")
         self.assertEqual(old_again.library.version,base)
         self.assertEqual(6,len(old_again.library.members))
-        group = summarize_usage(self.root/"runs",include_scores=True)["scores_by_task_and_evaluator"]
-        self.assertIn(base,group[self.task.id][self.task.evaluator_version]["by_library_version"])
+        self.assertEqual(old_again.library.listing()["version"], base)
 
     def test_publish_upgrades_and_retains_old_snapshot(self):
         weaker = SOURCE + "+0.021*$volume/10000"
@@ -385,30 +374,16 @@ class LibraryTests(unittest.TestCase):
         replay = self.start("replay", task=later, version=v1)
         self.assertEqual(trial, replay.dispatch("trial", {"source":SOURCE}, "trial"))
 
-    def test_cli_publication_even_if_hidden_scoring_fails(self):
-        from quant_bench import cli
-        run = self.start("cli")
-        run.dispatch("submit_final", {"source":SOURCE}, "freeze")
-        score = run.score
-        def fail_hidden(source, stage):
-            if stage == "test":
-                raise CandidateError("test-only failure")
-            return score(source, stage)
-        with patch.object(run, "score", side_effect=fail_hidden):
-            result = run.finish("completed")
-        self.assertEqual(result["scoring_status"], "failed")
-        screening = read(run.report.path / result["factor_screening"])
-        self.assertTrue(quality(screening["validation"]))
-        self.assertTrue(quality(screening["admission"]))
-        def cli_json(*args):
-            out = io.StringIO()
-            with patch.object(sys, "argv", ["quant-bench", *args]), redirect_stdout(out):
-                cli.main()
-            return json.loads(out.getvalue())
-        with patch.object(cli, "OnlineSkill", return_value=self.skill):
-            pub = cli_json("library", "publish", "--batch", "cli", "--library-dir", str(self.lib.root), "--online")
-        self.assertEqual(pub["decisions"][run.report.path.name]["status"],"added")
-        self.assertEqual(cli_json("show", str(run.report.path))["admission_decision"]["status"],"added")
+    def test_publication_reads_validation_and_admission_only(self):
+        run = self.start("independent")
+        run.dispatch("submit_final", {"source": SOURCE}, "freeze")
+        run.finish("completed")
+        self.skill.bar_ends.clear()
+        decision = self.lib.publish("independent", self.skill)["decisions"][run.report.path.name]
+        self.assertEqual(decision["status"], "added")
+        self.assertTrue(quality(decision["validation"]))
+        self.assertTrue(quality(decision["admission"]))
+        self.assertNotIn(self.task.test[1].isoformat(), self.skill.bar_ends)
 
     def test_mcp_trial_direct_and_publication(self):
         from mcp import ClientSession, StdioServerParameters

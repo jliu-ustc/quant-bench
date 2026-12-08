@@ -10,14 +10,14 @@ import pandas as pd
 from threadpoolctl import threadpool_limits
 
 from ..report import fingerprint
-from ..research.ridge_template import fit
+from quant_bench.templates.ridge_template import fit
 from .metrics import open_to_open_returns
 
 
 @lru_cache(maxsize=1)
 def signal_version():
     root = Path(__file__).parents[1]
-    paths = ("evaluation/allocation_signals.py", "research/ridge_template.py", "evaluation/alpha158.py",
+    paths = ("evaluation/allocation_signals.py", "templates/ridge_template.py", "evaluation/alpha158.py",
              "evaluation/factor.py", "evaluation/metrics.py", "evaluation/qlib_data.py", "data/session.py")
     return fingerprint([(path, hashlib.sha256((root / path).read_bytes()).hexdigest()) for path in paths])
 

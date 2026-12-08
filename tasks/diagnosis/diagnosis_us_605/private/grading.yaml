@@ -1,0 +1,4 @@
+---
+rule: ridge-risk-v1
+truth: leakage
+seed: 836291

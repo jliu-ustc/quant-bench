@@ -10,8 +10,8 @@ from urllib.parse import urlsplit
 import yaml
 from pydantic import ValidationError
 
-from .contracts import Task, resolve_task_path
-from .data.akshare_skill import DEFAULT_MARKET_CONCURRENCY
+from .contracts import Task
+from quant_bench.data.market.akshare import DEFAULT_MARKET_CONCURRENCY
 
 
 class ConfigError(ValueError):
@@ -138,18 +138,16 @@ def configure_data(args, cfg, directory):
             raise ConfigError(f"data_mode 必须为 snapshot 或 online，当前为 {raw_mode}")
         args.data_mode = raw_mode
     if getattr(args, "snapshot", None) is None:
-        env_snap, cfg_snap = snapshot_setting(cfg, args.task_definition.market)
-        if env_snap:
-            args.snapshot = Path(env_snap).expanduser().absolute()
-        elif cfg_snap:
-            args.snapshot = config_path(directory, cfg_snap)
+        args.snapshot = task_snapshot(cfg, directory, args.task_definition)
+    from .data.snapshot.corpus import RESEARCH_SOURCES
+    research = cfg.get("research")
+    paths = section({} if research is None else research, "research", (*RESEARCH_SOURCES, "financials"))
+    if value := setting(paths, "financials", "research."):
+        args.financials = config_path(directory, value)
     if not (getattr(args, "research_corpus", None) or os.getenv("QUANT_BENCH_RESEARCH_CORPUS")):
-        if "research" in cfg:
-            from .data.snapshot.corpus import RESEARCH_SOURCES
-
-            paths = section(cfg["research"] if cfg["research"] is not None else {}, "research", RESEARCH_SOURCES)
+        if "research" in cfg and (set(paths) != {"financials"} or not cfg.get("research_corpus")):
             args.research_corpus = {}
-            for kind in paths:
+            for kind in paths.keys() - {"financials"}:
                 if value := setting(paths, kind, "research."):
                     path = config_path(directory, value)
                     if args.data_mode == "snapshot" and not path.is_file():
@@ -171,12 +169,14 @@ def configure_data(args, cfg, directory):
         args.verify_snapshot = False
     if args.data_mode == "snapshot" and getattr(args, "snapshot", None) is not None:
         snap_root = Path(args.snapshot)
-        if not (snap_root / "manifest.json").is_file() and not (snap_root / "view_manifest.json").is_file():
+        from .data.snapshot.pools import pool_paths
+        indices = args.task_definition.snapshot_indices
+        if not ((snap_root / "manifest.json").is_file() or (snap_root / "view_manifest.json").is_file()
+                or pool_paths(snap_root, indices)):
             raise ConfigError(f"snapshot_dir 找不到有效的 manifest.json：{snap_root}")
 
 
-def configure(args, harness_names, *, harbor=False):
-    path = args.config.expanduser().absolute()
+def read_config(path):
     try:
         document = yaml.safe_load(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -185,9 +185,14 @@ def configure(args, harness_names, *, harbor=False):
         mark = getattr(exc, "problem_mark", None)
         where = f"（第 {mark.line + 1} 行）" if mark else ""
         raise ConfigError(f"{path} 的 YAML 格式无效{where}") from None
-    cfg = section(document, "配置", ("harness", "backtest", "task", "runs_dir", "library_dir", "factor_batch",
+    return section(document, "配置", ("matrix", "concurrency", "harness", "backtest", "task", "runs_dir", "library_dir", "factor_batch",
                                      "research_image", "research_image_v2", "data_mode", "snapshots", "snapshot_dir", "research", "research_corpus", "research_cache", "research_online", "verify_snapshot",
                                      "runtime", "harnesses", "gpu"))
+
+
+def configure(args, harness_names, *, harbor=False):
+    path = args.config.expanduser().absolute()
+    cfg = read_config(path)
     directory = path.parent
     mode = cfg.get("backtest", "walk_forward")
     if mode not in ("walk_forward", "fixed"):
@@ -217,7 +222,7 @@ def configure(args, harness_names, *, harbor=False):
             value = None if env_path else setting(cfg, field, required=field != "library_dir")
             if env_path or value:
                 setattr(args, field, Path(env_path).expanduser() if env_path else config_path(directory, value))
-    args.task = resolve_task_path(args.task)
+    args.task = Path(args.task)
     if not args.task.is_file():
         raise ConfigError(f"task 找不到任务文件 {args.task}")
     try:
@@ -239,7 +244,7 @@ def configure(args, harness_names, *, harbor=False):
         os.environ.setdefault("QUANT_BENCH_IMAGE_V2", setting(cfg, "research_image_v2"))
     configure_data(args, cfg, directory)
 
-    runtime = section(cfg.get("runtime", {}), "runtime", ("market_data_concurrency", "dataelf_bin", "pi_bin", "dsh_bin", "node_bin_dir",
+    runtime = section(cfg.get("runtime", {}), "runtime", ("harbor_bin", "market_data_concurrency", "dataelf_bin", "pi_bin", "dsh_bin", "node_bin_dir",
                                                           "dataelf_cwd", "pi_agent_dir", "no_proxy_extra"))
     args.market_data_concurrency = runtime.get("market_data_concurrency", DEFAULT_MARKET_CONCURRENCY)
     if type(args.market_data_concurrency) is not int or args.market_data_concurrency < 1:
@@ -249,11 +254,6 @@ def configure(args, harness_names, *, harbor=False):
         existing = os.getenv("NO_PROXY") or os.getenv("no_proxy")
         os.environ["NO_PROXY"] = os.environ["no_proxy"] = ",".join(filter(None, [existing, bypass]))
     model_env = {"dataelf": "DATAELF_PI_MODEL", "pi": "QUANT_BENCH_PI_MODEL", "deepseekharness": "QUANT_BENCH_DSH_MODEL"}
-    if harbor and args.model:
-        if name in ("pi", "dataelf") and "/" not in args.model:
-            args.model = "pjlab/" + args.model
-        elif name == "deepseekharness":
-            args.model = args.model.removeprefix("pjlab/")
     args.model = (args.model or os.getenv("QUANT_BENCH_MODEL")
                   or (os.getenv(model_env[name]) if name in model_env else None)
                   or setting(profile, "model", prefix, required=name != "external"))
@@ -365,3 +365,15 @@ def snapshot_setting(config, market):
     mapping = section(config.get("snapshots", {}), "snapshots", ("cn", "us"))
     env = os.getenv("QB_SNAPSHOT_" + market.upper()) or os.getenv("QUANT_BENCH_SNAPSHOT_DIR")
     return env, setting(mapping, market) or (setting(config, "snapshot_dir") if market == "cn" else None)
+
+
+def task_snapshot(config, directory, task):
+    env, configured = snapshot_setting(config, task.market)
+    if not (env or configured):
+        return None
+    root = Path(env).expanduser().absolute() if env else config_path(directory, configured)
+    if task.dynamic_universe and "+" not in task.universe:
+        pool = root / task.universe
+        if (pool / "manifest.json").is_file():
+            return pool
+    return root

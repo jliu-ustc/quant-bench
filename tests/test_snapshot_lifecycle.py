@@ -3,7 +3,7 @@ from datetime import date
 
 import pandas as pd
 
-from quant_bench.data.builder.universe import align_constituent_changes, truncate_delisted_members
+from quant_bench.data.market.universe import align_constituent_changes, truncate_delisted_members
 from quant_bench.data.snapshot.store import metadata_through
 
 
@@ -40,7 +40,7 @@ class SnapshotLifecycleTests(unittest.TestCase):
         self.assertEqual((result.iloc[0].effective_date, result.iloc[0].delist_date), (self.c, self.b))
 
     def test_only_confirmed_gaps_during_listing_are_suspended(self):
-        from quant_bench.data.builder.market import confirmed_full_day_halts
+        from quant_bench.data.market.cn import confirmed_full_day_halts
         days = pd.date_range("2025-03-01", periods=7)
         missing = pd.Series([True, True, True, True, True, False, True], index=days)
         status = pd.Series([0, 0, None, 1, "0", 0, 0], index=days)
@@ -49,7 +49,7 @@ class SnapshotLifecycleTests(unittest.TestCase):
         self.assertEqual(result.tolist(), [False, True, False, False, True, False, False])
 
     def test_zero_volume_quote_needs_halt_confirmation_and_zero_amount(self):
-        from quant_bench.data.builder.market import confirmed_full_day_halts
+        from quant_bench.data.market.cn import confirmed_full_day_halts
         result = confirmed_full_day_halts(
             pd.Series([False] * 5), pd.Series([0, 0, 0, 10, 0]),
             pd.Series([0, 0, 0, 50, 50]), pd.Series(["0", 1, None, 0, 0]),

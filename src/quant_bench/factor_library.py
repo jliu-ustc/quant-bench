@@ -238,7 +238,7 @@ class FactorLibrary:
             path = slot / "frozen.json"
             if not path.exists() and (slot / "run.json").exists():
                 # Recover a kill between the canonical freeze and its batch copy.
-                path = Path(read(slot / "run.json")["path"]) / "submissions/final.json"
+                path = Path(read(slot / "run.json")["path"]) / "submission/factor.json"
             submissions[slot.name] = read(path)["source"] if path.exists() else None
         return submissions
 

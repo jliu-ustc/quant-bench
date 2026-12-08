@@ -190,11 +190,11 @@ class Research:
             data.chmod(0o444)
             mounts = [(data, f"/data/train/{filename}")]
             if self.run.task.end_to_end_level == "easy":
-                template = Path(__file__).with_name("end_to_end_template.py")
+                template = (Path(__file__).parents[1] / "templates" / "end_to_end_template.py")
                 mounts.extend([(template, "/data/baseline/train.py"),
                                (template.with_name("ridge_template.py"), "/data/baseline/ridge.py")])
             if self.run.task.prediction_level == "easy":
-                mounts.append((Path(__file__).with_name("ridge_template.py"), "/data/baseline/train.py"))
+                mounts.append(((Path(__file__).parents[1] / "templates" / "ridge_template.py"), "/data/baseline/train.py"))
             if self.run.task.baseline:
                 files = {"strategy.py": self.run.task.baseline, "training.log": self.run.task.public_log}
                 if self.run.task.baseline_features:

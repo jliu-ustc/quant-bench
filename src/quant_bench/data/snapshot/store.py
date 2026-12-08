@@ -6,6 +6,7 @@ import threading
 from collections import defaultdict
 from contextlib import ExitStack, closing
 from datetime import date, datetime, time as dt_time
+from functools import cached_property
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -16,12 +17,13 @@ import pyarrow.parquet as pq
 from quant_bench.contracts import DataConflict, DataUnavailable, MissingCapability
 from quant_bench.data.policy import BARS, CALENDAR, FIELDS, SHANGHAI, TENCENT_BARS
 from quant_bench.data.snapshot.corpus import RESEARCH_SOURCES, LocalResearchStore
+from quant_bench.data.snapshot.pools import pool_manifest, pool_paths, read_union
 from quant_bench.data.snapshot.schema import (
     REQUIRED_MARKET_FILES,
-    VWAP_FILE,
     SnapshotManifest,
     compute_snapshot_sha256,
     sha256_file,
+    market_table_dir,
 )
 
 
@@ -84,34 +86,47 @@ def metadata_through(frame: pd.DataFrame, cutoff: date) -> pd.DataFrame:
 class LocalSnapshotStore:
     """High-performance read-only point-in-time reader over a frozen versioned snapshot."""
 
+    _pools = ()
+
     def __init__(
         self,
         snapshot_dir: str | Path,
         *,
         verify_hashes: bool = True,
+        indices: tuple[str, ...] | None = None,
         max_cutoff_date: date | str | None = None,
         research_corpus: str | Path | dict[str, Path] | None = None,
     ):
         self.root = Path(snapshot_dir).resolve()
         manifest_path = self.root / "manifest.json"
         if not manifest_path.is_file():
-            view_path = self.root / "view_manifest.json"
-            if view_path.is_file():
-                manifest_path = view_path
-            else:
+            manifest_path = self.root / "view_manifest.json"
+        paths = []
+        if not manifest_path.is_file():
+            paths = pool_paths(self.root, indices)
+            if len(paths) == 1:
+                self.root = paths[0].resolve()
+                manifest_path = self.root / "manifest.json"
+        if manifest_path.is_file():
+            self.manifest_path = manifest_path
+            try:
+                raw_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                self.manifest = SnapshotManifest.model_validate(raw_manifest)
+            except Exception as exc:
+                raise DataConflict(f"invalid snapshot manifest {manifest_path}: {exc}") from exc
+            if compute_snapshot_sha256(self.manifest.files) != self.manifest.snapshot_sha256:
+                raise DataConflict(f"snapshot manifest digest mismatch at {manifest_path}")
+            for rel in REQUIRED_MARKET_FILES:
+                if rel not in self.manifest.files or not self.file_path(rel).is_file():
+                    raise DataUnavailable(f"snapshot missing required file: {rel}")
+            if verify_hashes:
+                self._verify_file_hashes()
+        else:
+            if not paths:
                 raise DataUnavailable(f"snapshot manifest not found under {self.root}")
-        self.manifest_path = manifest_path
-        try:
-            raw_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-            self.manifest = SnapshotManifest.model_validate(raw_manifest)
-        except Exception as exc:
-            raise DataConflict(f"invalid snapshot manifest {manifest_path}: {exc}") from exc
-
-        expected_digest = compute_snapshot_sha256(self.manifest.files)
-        if expected_digest != self.manifest.snapshot_sha256:
-            raise DataConflict(
-                f"snapshot manifest digest mismatch: expected {expected_digest}, got {self.manifest.snapshot_sha256}"
-            )
+            self._pools = tuple(LocalSnapshotStore(p, verify_hashes=verify_hashes) for p in paths)
+            self.manifest_path = None
+            self.manifest = pool_manifest(self._pools)
 
         if isinstance(research_corpus, dict):
             self._corpus_paths = research_corpus
@@ -123,13 +138,6 @@ class LocalSnapshotStore:
         for path in (self._corpus_paths or {}).values():
             if not Path(path).is_file():
                 raise DataUnavailable(f"research corpus not found: {path}")
-
-        for rel in REQUIRED_MARKET_FILES:
-            if rel not in self.manifest.files or not (self.root / rel).is_file():
-                raise DataUnavailable(f"snapshot missing required file: {rel}")
-
-        if verify_hashes:
-            self._verify_file_hashes()
 
         cutoff = _to_date(max_cutoff_date) if max_cutoff_date is not None else None
         if self.manifest.cutoff_date is not None:
@@ -143,9 +151,30 @@ class LocalSnapshotStore:
         self._research_handles = ExitStack()
         self._research_store = None
 
+    @cached_property
+    def market_dir(self) -> Path:
+        return market_table_dir(self.root)
+
+    def file_path(self, relative: str) -> Path:
+        if relative.startswith("market/"):
+            return self.market_dir / relative.removeprefix("market/")
+        return self.root / relative
+
+    def has_market_table(self, name):
+        if self._pools:
+            return any(s.has_market_table(name) for s in self._pools)
+        if name == "vwap_supplement.parquet":
+            return "market/" + name in self.manifest.files
+        return (self.market_dir / name).is_file()
+
+    def read_market_table(self, name, *, columns=None, filters=None):
+        if self._pools:
+            return read_union(self._pools, name, columns, filters)
+        return pq.read_table(self.market_dir / name, columns=columns, filters=filters)
+
     def _verify_file_hashes(self) -> None:
         for rel, entry in self.manifest.files.items():
-            target = self.root / rel
+            target = self.file_path(rel)
             if not target.is_file():
                 raise DataUnavailable(f"snapshot file missing: {rel}")
             actual_size = target.stat().st_size
@@ -208,8 +237,8 @@ class LocalSnapshotStore:
                 filters = [("market", "==", market)]
                 if self.max_cutoff_date is not None:
                     filters.append(("trade_date", "<=", self.max_cutoff_date))
-                table = pq.read_table(
-                    self.root / "market" / "calendar.parquet",
+                table = self.read_market_table(
+                    "calendar.parquet",
                     columns=["trade_date"],
                     filters=filters,
                 )
@@ -229,7 +258,7 @@ class LocalSnapshotStore:
             filters = None
             if self.max_cutoff_date is not None:
                 filters = [("start_date", "<=", self.max_cutoff_date)]
-            table = pq.read_table(self.root / "market" / "suspensions.parquet", filters=filters)
+            table = self.read_market_table("suspensions.parquet", filters=filters)
             df = table.to_pandas()
             index: dict[tuple[str, str], list[tuple[date, date, str]]] = defaultdict(list)
             if not df.empty:
@@ -241,7 +270,7 @@ class LocalSnapshotStore:
             daily_filters = [("suspended", "==", True)]
             if self.max_cutoff_date is not None:
                 daily_filters.append(("date", "<=", self.max_cutoff_date))
-            daily = pq.read_table(self.root / "market" / "market_daily.parquet",
+            daily = self.read_market_table("market_daily.parquet",
                                   columns=["market", "symbol", "date"], filters=daily_filters)
             self._daily_halts = set(daily.to_pandas().itertuples(index=False, name=None))
             self._suspensions_index = dict(index)
@@ -266,11 +295,11 @@ class LocalSnapshotStore:
         """Keep the original quotient wherever available. Never infer turnover from another feed."""
         traded = daily.volume.gt(0) & ~daily.suspended
         raw = daily.amount / daily.volume.where(traded)
-        if VWAP_FILE not in self.manifest.files:
+        if not self.has_market_table("vwap_supplement.parquet"):
             return raw
         gaps = traded & daily.amount.isna()
         if gaps.any():
-            supplement = pq.read_table(self.root / VWAP_FILE, filters=filters).to_pandas()
+            supplement = self.read_market_table("vwap_supplement.parquet", filters=filters).to_pandas()
             if not supplement.empty:
                 # Both reads use the same single-market predicate.
                 keys = ["symbol", "date"]
@@ -319,13 +348,13 @@ class LocalSnapshotStore:
             ("date", ">=", start_d),
             ("date", "<=", end_d),
         ]
-        table = pq.read_table(
-            self.root / "market" / "market_daily.parquet",
+        table = self.read_market_table(
+            "market_daily.parquet",
             columns=need_cols,
             filters=filters,
         )
         df = table.to_pandas()
-        if VWAP_FILE in self.manifest.files:
+        if self.has_market_table("vwap_supplement.parquet"):
             df["raw_vwap"] = self._raw_vwap(df, filters)
         if df.empty and not portfolio:
             raise DataUnavailable(f"no snapshot bars for symbols={sym_list[:3]} in {start_d}..{end_d}")
@@ -410,8 +439,8 @@ class LocalSnapshotStore:
             ("date", ">=", start_d),
             ("date", "<=", end_d),
         ]
-        table = pq.read_table(
-            self.root / "market" / "market_daily.parquet", columns=pq_cols, filters=filters
+        table = self.read_market_table(
+            "market_daily.parquet", columns=pq_cols, filters=filters
         )
         df = table.to_pandas()
         if df.empty:
@@ -438,10 +467,10 @@ class LocalSnapshotStore:
         """Union of inclusive membership intervals, restricted to the requested sessions."""
         self._check_date_bound(dates[-1].date())
         indices = universe.split("+")
-        path = self.root / "market" / "universe_membership.parquet"
-        if not path.is_file():
+        name = "universe_membership.parquet"
+        if not self.has_market_table(name):
             raise DataUnavailable("dynamic universe requires universe_membership.parquet")
-        table = pq.read_table(path, columns=["universe", "symbol", "start_date", "end_date"],
+        table = self.read_market_table(name, columns=["universe", "symbol", "start_date", "end_date"],
                               filters=[("market", "==", market), ("universe", "in", indices),
                                        ("start_date", "<=", dates[-1].date()),
                                        ("end_date", ">=", dates[0].date())])
@@ -465,11 +494,11 @@ class LocalSnapshotStore:
         """Return point-in-time universe constituents (and weights if available) on as_of_date."""
         target = _to_date(as_of_date)
         self._check_date_bound(target)
-        path = self.root / "market" / "universe_membership.parquet"
-        if not path.is_file():
+        name = "universe_membership.parquet"
+        if not self.has_market_table(name):
             raise DataUnavailable("snapshot does not contain universe_membership.parquet")
-        table = pq.read_table(
-            path,
+        table = self.read_market_table(
+            name,
             filters=[
                 ("universe", "==", universe),
                 ("start_date", "<=", target),
@@ -489,11 +518,11 @@ class LocalSnapshotStore:
         """Return latest stock metadata (industry, ST, listing info) with effective_date <= as_of_date."""
         target = _to_date(as_of_date)
         self._check_date_bound(target)
-        path = self.root / "market" / "stock_meta_pit.parquet"
-        if not path.is_file():
+        name = "stock_meta_pit.parquet"
+        if not self.has_market_table(name):
             raise DataUnavailable("snapshot does not contain stock_meta_pit.parquet")
-        table = pq.read_table(
-            path,
+        table = self.read_market_table(
+            name,
             filters=[
                 ("market", "==", market),
                 ("symbol", "in", list(symbols)),
@@ -526,8 +555,8 @@ class LocalSnapshotSkill:
                 filters = [("market", "==", self.market), ("symbol", "==", symbol)]
                 if self.store.max_cutoff_date is not None:
                     filters.append(("date", "<=", self.store.max_cutoff_date))
-                table = pq.read_table(
-                    self.store.root / "market" / "market_daily.parquet",
+                table = self.store.read_market_table(
+                    "market_daily.parquet",
                     columns=["date", "hfq_factor"],
                     filters=filters,
                 )
@@ -560,8 +589,8 @@ class LocalSnapshotSkill:
                 "suspended",
                 "source_row_missing",
             ]
-            table = pq.read_table(
-                self.store.root / "market" / "market_daily.parquet",
+            table = self.store.read_market_table(
+                "market_daily.parquet",
                 columns=cols,
                 filters=[
                     ("market", "==", self.market),

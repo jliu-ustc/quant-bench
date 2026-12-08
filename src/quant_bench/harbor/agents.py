@@ -3,8 +3,9 @@
 import asyncio
 import json
 import os
-import shutil
 import signal
+import sys
+import shutil
 import time
 from collections import Counter
 from pathlib import Path
@@ -12,14 +13,10 @@ from pathlib import Path
 from harbor.agents.base import BaseAgent
 
 from ..agent.supervision import wait_for_agent
-from . import ROOT, frozen_run, load_json, package_id, store_json, task_source
+from . import load_json, package_id, store_json
 
 
 class QuantAgent(BaseAgent):
-    def __init__(self, *args, frozen_run=None, **kwargs):
-        self.frozen_run = Path(frozen_run).resolve() if frozen_run else None
-        super().__init__(*args, **kwargs)
-
     @property
     def profile_name(self):
         return self.name()
@@ -38,7 +35,7 @@ class QuantAgent(BaseAgent):
             service = await asyncio.create_subprocess_exec(
                 os.environ["QB_PYTHON"], "-B", "-m", "quant_bench.harbor.session",
                 str(task), str(directory), self.profile_name, self.model_name or "",
-                cwd=ROOT, env={**os.environ, "PYTHONPATH": str(ROOT / "src")},
+                env=os.environ.copy(),
                 stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
                 stderr=log, limit=2**20)
             proc, status = None, "agent_error"
@@ -74,57 +71,30 @@ class QuantAgent(BaseAgent):
                 except asyncio.TimeoutError:
                     service.kill()
                     await service.wait()
-            if service.returncode:
+            if service.returncode and not (directory.parent / "submission").is_dir():
                 raise RuntimeError(f"session exit {service.returncode}, see {directory}/console.log")
 
     async def run(self, instruction, environment, context):
         task_id = package_id(Path(environment.environment_dir).parent)
-        task = task_source(task_id)
+        task = self.logs_dir.resolve().parent.parent.parent / "tasks" / task_id / "task.yaml"
         directory = self.logs_dir.resolve().parent / "quantbench"
         directory.mkdir(mode=0o700, exist_ok=True)
         runs = directory / "runs"
         started = time.time()
-        if self.frozen_run:
-            run = runs / self.frozen_run.name
-            shutil.copytree(self.frozen_run, run)
-        else:
-            public_instruction = directory / "instruction.md"
-            public_instruction.write_text(instruction, encoding="utf-8")
-            await self.launch(task, directory, public_instruction)
-            run = frozen_run(directory.parent, task_id)
-            if run is None:
-                raise RuntimeError(f"missing session result, see {directory}/console.log")
-        result = load_json(run / "result.json")
-        if self.frozen_run and result.get("harness") != self.profile_name:
-            raise ValueError("frozen harness does not match Harbor agent")
-        events = [
-            json.loads(s) for s in (run / "events.jsonl").read_text().splitlines()
-        ]
-        counts = Counter(e["tool"] for e in events if e["event"] == "tool_call")
-        start_agent = next(
-            (e["time"] for e in events if e["event"] == "agent_launch"), started
-        )
-        ended = time.time()
-        metadata = {
-            "harness": self.profile_name,
-            "model": self.model_name,
-            "status": result["status"],
-            "tool_counts": dict(counts),
-            "usage": result.get("usage"),
-            "usage_source": result.get("usage_source"),
-            "replay": self.frozen_run is not None,
-        }
-        if self.frozen_run:
-            metadata["archived_usage"] = metadata.pop("usage")
-            metadata["archived_usage_source"] = metadata.pop("usage_source")
-            metadata["archived_tool_counts"] = metadata.pop("tool_counts")
-        else:
-            metadata.update(
-                prepare_seconds=max(0, start_agent - started),
-                agent_seconds=max(0, ended - start_agent),
-            )
+        public_instruction = directory / "instruction.md"
+        public_instruction.write_text(instruction, encoding="utf-8")
+        await self.launch(task, directory, public_instruction)
+        path = directory / "execution.json"
+        metadata = load_json(path)
+        events = [json.loads(line) for p in runs.glob("*/events.jsonl") for line in p.read_text().splitlines()]
+        metadata["tool_counts"] = dict(Counter(e["tool"] for e in events if e["event"] == "tool_call"))
+        launched = next((e["time"] for e in events if e["event"] == "agent_launch"), started)
+        metadata.update(prepare_seconds=max(0, launched-started), agent_seconds=max(0, time.time()-launched))
+        metadata["harbor_python"] = sys.executable
         context.metadata = metadata
         store_json(directory / "execution.json", metadata)
+        for archive in runs.glob("*/submissions"):
+            shutil.rmtree(archive)
 
 
 class Configured(QuantAgent):
@@ -143,35 +113,3 @@ class Configured(QuantAgent):
     @staticmethod
     def name():
         return "configured"
-
-
-class External(QuantAgent):
-    """Launch a tool-scoped external harness with the public prompt on stdin."""
-
-    def __init__(self, *args, command, **kwargs):
-        super().__init__(*args, **kwargs)
-        if not isinstance(command, list) or not command or not all(isinstance(arg, str) for arg in command):
-            raise ValueError("command must be a nonempty argv list")
-        self.argv = command
-
-    @staticmethod
-    def name():
-        return "external"
-
-
-class Pi(QuantAgent):
-    @staticmethod
-    def name():
-        return "pi"
-
-
-class DataElf(QuantAgent):
-    @staticmethod
-    def name():
-        return "dataelf"
-
-
-class DeepSeekHarness(QuantAgent):
-    @staticmethod
-    def name():
-        return "deepseekharness"

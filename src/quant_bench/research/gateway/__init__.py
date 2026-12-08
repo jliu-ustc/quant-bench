@@ -27,7 +27,7 @@ from .config import (
 )
 from .market import ExternalMarketAdapter, MarketGateway, MarketUpstreamAdapter
 from .pipeline import ResearchGateway
-from .verifier import AuditLogger, EgressVerifier
+from quant_bench.research.gateway.documents import AuditLogger, EgressVerifier
 
 
 def build_research_mcp_server(*args, **kwargs):

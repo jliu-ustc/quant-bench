@@ -13,7 +13,7 @@ from quant_bench.walk_forward import aggregate
 
 class AllocationExecutionTests(unittest.TestCase):
     def setUp(self):
-        self.task = Task.load("tasks/portfolio/us_1d_easy.yaml")
+        self.task = Task.load("tasks/portfolio/portfolio_us_1d_easy/task.yaml")
         self.rules = self.task.portfolio
         self.dates = pd.bdate_range("2025-01-01", periods=28)
         index = pd.MultiIndex.from_product([["A"], self.dates], names=["symbol", "date"])
@@ -61,7 +61,7 @@ class AllocationExecutionTests(unittest.TestCase):
         def decide(day, state, limits, signal):
             return {"A": .05} if day in dates[20:23] else {}
         with tempfile.TemporaryDirectory() as tmp:
-            result = score(None, panel, (dates[20], dates[-1]), self.rules, strategy=decide, output=Path(tmp))
+            result = score(decide, panel, (dates[20], dates[-1]), self.rules,  output=Path(tmp))
             trades = pd.read_parquet(Path(tmp)/"trades.parquet").set_index("execution_date")
             self.assertEqual(result["volume_limited_orders"], trades.volume_limited.eq(True).sum())
             self.assertGreaterEqual(result["volume_limited_orders"], 3)
@@ -78,15 +78,15 @@ class AllocationExecutionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             def once(day, *args):
                 return {"A": .05} if day == dates[20] else {}
-            score(None, self.panel, (dates[20], dates[-1]), self.rules, strategy=once, output=Path(tmp))
+            score(once, self.panel, (dates[20], dates[-1]), self.rules,  output=Path(tmp))
             t = pd.read_parquet(Path(tmp)/"trades.parquet")
             self.assertEqual(t.buy.gt(0).sum(), 1)
             self.assertEqual(t.sell.gt(0).sum(), 1)
 
     def test_cash_and_versioned_contract(self):
         with tempfile.TemporaryDirectory() as tmp:
-            result = score(None, self.panel, (self.dates[20], self.dates[-1]), self.rules,
-                           strategy=lambda *args: {}, output=Path(tmp))
+            result = score(lambda *args: {}, self.panel, (self.dates[20], self.dates[-1]), self.rules,
+                            output=Path(tmp))
             self.assertEqual(result["slippage_cost"], 0.)
             self.assertEqual(result["volume_limited_orders"], 0)
         config = self.task.model_dump()

@@ -30,8 +30,8 @@ def replay(task, session, panel, period, strategy, output=None):
     dates = dates[(dates >= str(period[0])) & (dates <= str(period[1]))]
     if len(dates) < 3:
         raise DataUnavailable("too few sessions in comparison window")
-    return portfolio.score(None, panel, period, task.portfolio, session.confirmed_open_halt,
-                           strategy=strategy, output=output)
+    return portfolio.score(strategy, panel, period, task.portfolio, session.confirmed_open_halt,
+                            output=output)
 
 
 def baseline(task, session, panel, period):

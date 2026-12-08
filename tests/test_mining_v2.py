@@ -11,7 +11,7 @@ import pandas as pd
 
 from quant_bench.contracts import Task
 from quant_bench.evaluation.mining import MiningStage, apply_eligibility, rules_digest
-from quant_bench.grading import load_grading_task
+
 from quant_bench.research.protocol import instructions
 from quant_bench.runner import Run
 from test_mining import ROOT, task
@@ -20,7 +20,7 @@ from test_v3 import fixture, sample, set_prices
 
 class EligibilityTests(unittest.TestCase):
     def test_rules_and_public_budget(self):
-        files = list((ROOT / "tasks/factor").glob("??_?d_*.yaml"))
+        files = list((ROOT / "tasks/factor").glob("*/task.yaml"))
         self.assertEqual(len(files), 12)
         for path in files:
             t = Task.load(path)
@@ -95,21 +95,6 @@ class EligibilityTests(unittest.TestCase):
                 self.assertIsNone(r["incremental_ic"])
             self.assertGreater(stage.score(stage.labels)["incremental_ic"], .9)
 
-    def test_historical_contract_restores_only_old_policy(self):
-        for name in ("cn_5d_hard", "us_1d_medium", "us_1d_easy"):
-            t = task(name)
-            contract = t.model_dump(mode="json")
-            contract.pop("python_call_timeout_seconds")
-            contract["mining_rules"].pop("min_residual_variance_ratio", None)
-            contract["mining_rules"]["rule"] = "rank-mining-v1"
-            with tempfile.TemporaryDirectory() as d:
-                (Path(d)/"task.json").write_text(json.dumps(contract))
-                old = load_grading_task(ROOT/"tasks/factor"/(name+".yaml"), Path(d))
-                self.assertEqual(old.evaluator_version, "rank-mining-v1")
-                self.assertIsNone(old.python_call_timeout_seconds)
-                self.assertEqual(old.model_dump(mode="json", exclude={"python_call_timeout_seconds"}), contract)
-                stats = dict(residual_variance_ratio=0., eligibility="eligible", reasons=[], incremental_ic=0.)
-                self.assertEqual(apply_eligibility(old, stats)["incremental_ic"], 0.)
 
 
 class PythonCallTests(unittest.TestCase):

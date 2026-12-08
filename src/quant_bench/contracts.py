@@ -75,25 +75,6 @@ class PriceAdjustment(Strict):
 TASK_KINDS = ("factor", "prediction", "portfolio", "diagnosis", "end_to_end")
 
 
-def resolve_task_path(path):
-    """Keep historical commands working after the example and fold migrations."""
-    path = Path(path)
-    if path.is_file():
-        return path
-    resolved = path.resolve()
-    if resolved.parent.parent != Path(__file__).resolve().parents[2] / "tasks":
-        return path
-    kind = resolved.parent.name
-    root = resolved.parent.parent.parent
-    if kind == ".walk_forward":
-        moved = root / "harbor" / kind / path.name
-    elif kind in TASK_KINDS:
-        moved = root / "examples" / kind / path.name
-    else:
-        return path
-    return moved if moved.is_file() else path
-
-
 class AuditRules(Strict):
     rule: Literal["momentum-v1", "risk-v1", "winsor-v1", "vol-floor-v1",
                   "filing-execution-v1", "ridge-risk-v1"]
@@ -115,10 +96,6 @@ class FractionRules(Strict):
     windows: tuple[tuple[date, date], ...]
 
 
-class RepairRules(Strict):
-    rule: Literal["equal-weight-v1"]
-
-
 class AllocationRules(Strict):
     rule: Literal["allocation-utility-v1", "allocation-utility-v2"]
     difficulty: Literal["easy", "medium", "hard"]
@@ -137,8 +114,8 @@ class AllocationRules(Strict):
 class Task(Strict):
     version: Literal[1, 2]
     market: Literal["cn", "us"] = "cn"
-    diagnosis: Literal["repair", "improve", "audit", "fraction"] | None = None
-    diagnosis_rules: AuditRules | FractionRules | RepairRules | None = None
+    diagnosis: Literal["audit", "fraction"] | None = None
+    diagnosis_rules: AuditRules | FractionRules | None = None
     baseline_features: str | None = None
     diagnosis_trials: tuple[Literal["factor", "prediction", "portfolio"], ...] | None = None
     baseline: str | None = None
@@ -174,7 +151,7 @@ class Task(Strict):
     portfolio: VolumeLimitedTrading | Trading | None = None
 
     research_sources: tuple[Literal["arxiv", "openreview", "github",
-                                    "akshare_news", "akshare_reports", "cninfo_announcements", "alternative_news_cctv"], ...] = ()
+                                    "akshare_news", "akshare_reports", "cninfo_announcements", "alternative_news_cctv", "financial_statements"], ...] = ()
     research_cutoff: datetime | None = None
 
     @model_validator(mode="before")
@@ -185,7 +162,7 @@ class Task(Strict):
         data = values.copy()
         full = data.get("kind") == "end_to_end"
         diagnosis = data.get("diagnosis")
-        data.setdefault("timeout_seconds", 10000 if full else 5000 if diagnosis in ("audit", "repair") else 8000)
+        data.setdefault("timeout_seconds", 10000 if full else 5000 if diagnosis == "audit" else 8000)
         data.setdefault("python_call_timeout_seconds", 300)
         data.setdefault("grading_seconds", 1200 if full else 600)
         data.setdefault("max_trials", 10 if full else 5)
@@ -197,6 +174,10 @@ class Task(Strict):
     @property
     def timezone(self):
         return ZoneInfo("America/New_York" if self.market == "us" else "Asia/Shanghai")
+
+    @property
+    def snapshot_indices(self) -> tuple[str, ...] | None:
+        return tuple(self.universe.split("+")) if self.dynamic_universe else None
 
     @property
     def dynamic_universe(self):
@@ -217,8 +198,6 @@ class Task(Strict):
             return "audit_score"
         if self.diagnosis == "fraction":
             return "median_delta_sr"
-        if self.diagnosis:
-            return "repair_rate" if self.diagnosis == "repair" else "delta_sr"
         return "sr" if self.portfolio else "rank_ic"
 
     @property
@@ -320,10 +299,10 @@ class Task(Strict):
                 raise ValueError("invalid walk-forward contract")
         if self.prediction_level and (self.kind != "prediction" or self.version != 2 or
                 not self.dynamic_universe or self.prediction_inputs != "mixed" or
-                not self.factor_library_path or self.research_sources or self.admission):
+                not self.factor_library_path or set(self.research_sources) - {"financial_statements"} or self.admission):
             raise ValueError("graded prediction requires a closed mixed v2 dynamic task")
         if self.allocation_rules and (self.kind != "portfolio" or self.version != 2 or
-                not self.dynamic_universe or self.admission or self.research_sources):
+                not self.dynamic_universe or self.admission or set(self.research_sources) - {"financial_statements"}):
             raise ValueError("graded allocation requires a closed v2 dynamic portfolio task")
         if self.end_to_end_level:
             mixed = self.end_to_end_level != "hard"
@@ -360,8 +339,7 @@ class Task(Strict):
         if self.kind == "diagnosis":
             if not (self.diagnosis and self.baseline and self.public_log):
                 raise ValueError("diagnosis needs mode, baseline and public_log")
-            expected = {"audit": AuditRules, "fraction": FractionRules, "repair": RepairRules,
-                        "improve": type(None)}[self.diagnosis]
+            expected = {"audit": AuditRules, "fraction": FractionRules}[self.diagnosis]
             if not isinstance(self.diagnosis_rules, expected):
                 raise ValueError(f"{self.diagnosis} requires matching diagnosis_rules")
             if ((self.diagnosis == "audit") != (self.baseline_features is not None)
@@ -465,8 +443,17 @@ class Task(Strict):
 
     @classmethod
     def load(cls, path, *, frozen_library=None):
-        path = resolve_task_path(path)
+        path = Path(path)
         config = yaml.safe_load(path.read_text())
+        rule = None
+        if path.name == "task.yaml":
+            if not isinstance(config, dict) or not isinstance(config.get("verifier"), str):
+                raise ValueError(f"{path}: task package requires an explicit verifier")
+            rule = config.pop("verifier")
+            if config.get("diagnosis") == "audit":
+                config["diagnosis_rules"] = yaml.safe_load((path.parent / "private/grading.yaml").read_text())
+                for key, name in (("baseline_features", "features.py"), ("baseline", "strategy.py"), ("public_log", "training.log")):
+                    config[key] = (path.parent / "baseline" / name).read_text()
         if isinstance(config, dict) and config.get("prediction_inputs") == "alpha158":
             raise ValueError("set factor_library_path to the Alpha158 JSON file in the task YAML")
         if isinstance(config, dict) and config.get("factor_library_path") is not None:
@@ -475,7 +462,14 @@ class Task(Strict):
             if config.get("kind") == "prediction" and "prediction_inputs" in config and config["prediction_inputs"] != "mixed":
                 raise ValueError("choose factor_library_path or prediction_inputs")
             config["factor_library_path"] = frozen_library or (path.parent / config["factor_library_path"]).resolve()
-        return cls.model_validate(config)
+        task = cls.model_validate(config)
+        if rule is not None:
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", task.id) or ".." in task.id:
+                raise ValueError(f"{path}: invalid task ID")
+            expected = "audit" if task.diagnosis == "audit" else task.evaluator_version
+            if rule != expected:
+                raise ValueError(f"{path}: expected verifier {expected}, got {rule}")
+        return task
 
 
 class CandidateError(ValueError):
@@ -492,3 +486,15 @@ class DataConflict(DataUnavailable):
 
 class MissingCapability(DataUnavailable):
     """The configured Skill cannot certify required task semantics."""
+
+def required_files(task, component="full"):
+    if task.diagnosis == "audit":
+        return ("diagnosis.json",)
+    if task.kind == "prediction" or (task.diagnosis and component == "prediction"):
+        return ("predict.py",)
+    if task.kind != "end_to_end":
+        return ("strategy.py",)
+    return {"factor": ("factors.json",),
+            "prediction": ("factors.json", "model/predict.py"),
+            "portfolio": ("portfolio/strategy.py",),
+            "full": ("factors.json", "model/predict.py", "portfolio/strategy.py")}[component]

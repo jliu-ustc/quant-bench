@@ -1,4 +1,4 @@
-"""Stage 2: Persistent SQLite Gateway Cache (search_cache + immutable document_cache + market_cache)."""
+"""Persistent caches for research documents, search results and point-in-time market requests."""
 from __future__ import annotations
 
 import hashlib
@@ -208,24 +208,24 @@ class GatewayCache:
             return
         key = canonical_market_key(kind, market, symbol, params)
         now = datetime.now(timezone.utc).isoformat()
-        with self._lock:
+        payload = json.dumps(rows, ensure_ascii=False, sort_keys=True)
+        from quant_bench.contracts import DataConflict
+        with self._lock, self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
+            previous = self._conn.execute(
+                "SELECT rows_json, status FROM market_cache WHERE cache_key=?", (key,)
+            ).fetchone()
+            if previous is not None and previous["status"] == "ok":
+                if status == "ok" and json.loads(previous["rows_json"]) != rows:
+                    raise DataConflict(f"market source changed its frozen response for {market}/{symbol}")
+                return
             self._conn.execute(
                 """INSERT OR REPLACE INTO market_cache
                    (cache_key, kind, market, symbol, params_json, cutoff_date, status, rows_json, created_at)
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (
-                    key,
-                    kind,
-                    market,
-                    symbol,
-                    json.dumps(params, ensure_ascii=False, sort_keys=True),
-                    cutoff_date,
-                    status,
-                    json.dumps(rows, ensure_ascii=False),
-                    now,
-                ),
+                (key, kind, market, symbol, json.dumps(params, ensure_ascii=False, sort_keys=True),
+                 cutoff_date, status, payload, now),
             )
-            self._conn.commit()
 
     def stats(self) -> dict[str, int]:
         with self._lock:

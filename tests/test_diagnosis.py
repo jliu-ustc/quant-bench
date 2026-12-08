@@ -17,17 +17,19 @@ from quant_bench.contracts import Task, CandidateError, DataUnavailable
 from quant_bench.evaluation import audit, fraction
 from quant_bench.evaluation.audit_reference import RULES, public_case, reference_sources
 from quant_bench.evaluation.diagnosis import rules_digest
-from quant_bench.evaluation.pipeline import required_files, score_submission
-from quant_bench.harbor import ROOT, task_source
-from quant_bench.grading import grade_run
+from quant_bench.contracts import required_files
+from quant_bench.evaluation import score_submission
+from quant_bench.harbor import ROOT
+from quant_bench.harbor.tasks import public_package
+
 from quant_bench.harbor.summary import audit_summary, summarize
 from quant_bench.runner import Run
 from quant_bench.research.protocol import instructions
 
 
 def examples():
-    matrix = json.loads((ROOT/"harbor/harbor-diagnosis.json").read_text())
-    return [Task.load(task_source(Path(x["path"]).name)) for x in matrix["tasks"]]
+    return [task for path in sorted((ROOT/"tasks/diagnosis").glob("*/task.yaml"))
+            if (task := Task.load(path)).diagnosis_rules.difficulty == "easy"] + [Task.load(ROOT/"tests/fixtures/fraction/task.yaml")]
 
 
 def one(truth="logic", market="cn"):
@@ -63,7 +65,8 @@ class DiagnosisContracts(unittest.TestCase):
             self.assertEqual({t.diagnosis_rules.truth for t in group}, {"clean", "logic", "leakage"})
             texts = set()
             for task in group:
-                folder = ROOT/"harbor/tasks"/task.id
+                folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+                public_package(task, folder)
                 prompt = (folder/"instruction.md").read_text()
                 self.assertEqual(prompt, instructions(task))
                 self.assertEqual(task.universe, universe)
@@ -100,7 +103,7 @@ class DiagnosisContracts(unittest.TestCase):
             self.assertEqual(audit.scores_at(probe, feature).keys(), probe["weights"].keys())
 
     def test_rules_required_and_task_independent(self):
-        for t in examples() + [Task.load(ROOT/"examples/diagnosis/cn_daily_001.yaml")]:
+        for t in examples():
             cfg = t.model_dump(mode="json")
             del cfg["diagnosis_rules"]
             with self.assertRaises(ValueError):
@@ -111,15 +114,6 @@ class DiagnosisContracts(unittest.TestCase):
         self.assertEqual(audit.behavior(changed, reference(changed), audit.hidden_cases(changed, Panel())), (1, 1))
         self.assertNotIn("2026-01-01", instructions(changed))
 
-    def test_rule_digest_required_on_replay(self):
-        task = one().model_copy(update={"universe": ["sh600001", "sh600002", "sh600003"]})
-        with tempfile.TemporaryDirectory() as tmp:
-            frozen = Path(tmp)/"frozen"
-            frozen.mkdir()
-            (frozen/"task.json").write_text(task.model_dump_json())
-            (frozen/"result.json").write_text(json.dumps({"rules_sha256": "0"*64}))
-            with self.assertRaisesRegex(ValueError, "diagnosis rules"):
-                grade_run(task, frozen, Path(tmp)/"new", None)
 
     def test_partial_credit_and_controls(self):
         for truth in ("logic", "leakage"):
@@ -200,12 +194,10 @@ class FractionChecks(unittest.TestCase):
             folder = Path(tmp)/"trial"
             (folder/"verifier").mkdir(parents=True)
             (folder/"config.json").write_text("{}")
-            run = SimpleNamespace(task=t, session=None, library_batch=False,
-                                  report=SimpleNamespace(path=folder, notify=lambda *a: None),
-                                  final={"bundle": "bundle", "image": "fixture"})
-            result = {}
-            with patch("quant_bench.runner.score_submission", return_value=invalid):
-                Run.grade_final(run, result)
+            with patch("quant_bench.evaluation.score_submission", return_value=invalid):
+                from quant_bench.grading import score
+                metrics = score(t, None, folder / "bundle", "fixture", folder)
+            result = {"metrics": metrics, "status": "scored" if metrics[t.primary_metric] is not None else "no_valid_score"}
             self.assertEqual(result["status"], "no_valid_score")
             self.assertEqual(result["metrics"]["valid_windows"], 2)
             self.assertIsNone(result["metrics"]["median_delta_sr"])

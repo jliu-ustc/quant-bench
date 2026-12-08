@@ -15,8 +15,6 @@ import yaml
 from quant_bench import cli
 from quant_bench.agent.adapters import ADAPTERS
 from quant_bench.harbor import ROOT
-from quant_bench.harbor.profiles import launch_profile
-from quant_bench.harbor.replay import agent_profile
 from quant_bench.run_config import ConfigError, configure
 
 
@@ -27,7 +25,7 @@ class ProfileTests(unittest.TestCase):
         self.path = self.tmp / "run.yaml"
         self.profile = {"type": "external", "command": [sys.executable, "./my agent.py"],
                         "api_key": "${CLIENT_KEY}", "max_tokens": 8192, "model": "model-a"}
-        self.cfg = {"task": str(ROOT / "examples/factor/cn_daily_001.yaml"), "runs_dir": "out",
+        self.cfg = {"task": str(ROOT / "tasks/factor/factor_cn_1d_easy/task.yaml"), "runs_dir": "out",
                     "harness": "mine", "harnesses": {"mine": self.profile,
                     "unused": {"type": "pi", "api_key": "${UNAVAILABLE_KEY}"}}}
 
@@ -42,23 +40,17 @@ class ProfileTests(unittest.TestCase):
         self.profile["env"] = {"OTHER_API_KEY": "${CLIENT_KEY}", "EXTRA": "yes"}
         args = self.load()
         self.assertEqual((args.agent, args.adapter, args.model), ("mine", "external", "model-a"))
-        self.assertEqual(args.external_command, [sys.executable, str(self.tmp / "my agent.py")])
+        self.assertEqual(args.external_command, [os.path.abspath(sys.executable), str(self.tmp / "my agent.py")])
         self.assertEqual(args.external_env["QUANT_BENCH_MAX_TOKENS"], "8192")
         self.assertEqual(args.external_env["OTHER_API_KEY"], "test-only-value")
         self.assertNotIn("QUANT_BENCH_API_KEY", os.environ)
         self.assertNotIn("test-only-value", str(args.external_command))
         self.assertEqual(self.load("mine", "bare-model", harbor=True).model, "bare-model")
 
-    def test_direct_cli_resolves_new_name_and_checks_without_launch(self):
-        self.path.write_text(yaml.safe_dump(self.cfg))
-        output = io.StringIO()
-        with patch.dict(os.environ, {"QUANT_BENCH_CONFIG": str(self.path)}), \
-                patch.object(sys, "argv", ["quant-bench", "run", "mine", "--check-config"]), \
-                patch.object(cli, "_run") as run, redirect_stdout(output):
+    def test_cli_delegates_to_harbor(self):
+        with patch("quant_bench.harbor.matrix.launch") as launch, patch("sys.argv", ["quant-bench", "run", "--config", str(self.path)]):
             cli.main()
-            run.assert_not_called()
-        self.assertIn("mine", output.getvalue())
-        self.assertNotIn("test-only-value", output.getvalue())
+        launch.assert_called_once_with(self.path)
 
     def test_flag_environment_and_default_precedence(self):
         self.cfg["harnesses"]["second"] = {"type": "external", "command": [sys.executable]}
@@ -87,26 +79,15 @@ class ProfileTests(unittest.TestCase):
             alias = self.load("alias")
             self.assertEqual((alias.agent, alias.adapter), ("alias", kind))
 
-    def test_harbor_materializes_only_named_profile_and_preserves_tasks(self):
-        matrix = ROOT / "harbor/harbor-audit-18.json"
-        original = json.loads(matrix.read_text())
+    def test_only_selected_profile_is_materialized(self):
+        from quant_bench.harbor.matrix import prepare
+        self.cfg.update(matrix=[dict(tasks=["factor_cn_1d_easy"], methods=["mine"], windows=[1])],
+                        snapshots={"cn":"market"})
         self.path.write_text(yaml.safe_dump(self.cfg))
-        args = Namespace(config=self.path, job_name="job", matrix=matrix, profile="mine",
-                         jobs_dir=self.tmp, model=None)
-        with patch("quant_bench.harbor.profiles.subprocess.run", return_value=Namespace(returncode=0)):
-            launch_profile(args)
-            with self.assertRaises(ConfigError):
-                launch_profile(args)
-        raw = (self.tmp / "job.json").read_text()
-        job = json.loads(raw)
-        self.assertEqual(job["tasks"], original["tasks"])
-        self.assertEqual(len(job["agents"]), 1)
-        self.assertEqual(agent_profile(job["agents"][0]), "mine")
-        self.assertEqual(job["agents"][0]["model_name"], "model-a")
-        for value in ("test-only-value", "CLIENT_KEY", "my agent.py"):
-            self.assertNotIn(value, raw)
-        self.assertEqual(json.loads(matrix.read_text()), original)
-
-    def test_legacy_matrix_profiles_for_replay(self):
-        for name in ("Pi", "DataElf", "DeepSeekHarness", "External"):
-            self.assertEqual(agent_profile({"import_path": "quant_bench.harbor.agents:" + name}), name.lower())
+        with patch("quant_bench.harbor.matrix.LocalSnapshotStore") as store:
+            snap = store.return_value.__enter__.return_value
+            snap.snapshot_sha256, snap.snapshot_id = "test", "market"
+            job, = prepare(self.path, self.tmp / "experiment")
+        self.assertEqual(job["agents"][0]["kwargs"], {"profile":"mine"})
+        for credential in ("test-only-value", "CLIENT_KEY", "my agent.py"):
+            self.assertNotIn(credential, json.dumps(job))
