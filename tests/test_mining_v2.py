@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 
 from quant_bench.contracts import Task
-from quant_bench.evaluation.mining import MiningStage, apply_eligibility, rules_digest
+from quant_bench.evaluation.factor.mining import MiningStage, apply_eligibility, rules_digest
 
 from quant_bench.research.protocol import instructions
 from quant_bench.runner import Run
@@ -19,6 +19,28 @@ from test_v3 import fixture, sample, set_prices
 
 
 class EligibilityTests(unittest.TestCase):
+    def test_trial_and_hidden_grading_dispatch_to_factor_score(self):
+        from types import SimpleNamespace
+        from quant_bench.grading import score as grade
+        t = task("cn_1d_easy")
+        panel = pd.DataFrame({"close": [1., 2.]}, index=pd.MultiIndex.from_product(
+            [pd.date_range("2024-01-02", periods=2), ["sh600000"]], names=["date", "symbol"]))
+        class Stage:
+            def __init__(self, name):
+                self.name = name
+                self.panel = panel
+
+            def score(self, values):
+                return {self.name: float(values.iloc[-1, 0])}
+
+        session = SimpleNamespace(_mining_stages={k: Stage(k) for k in ("validation", "test")})
+        run = SimpleNamespace(task=t, session=session)
+        self.assertEqual(Run.score(run, "$close", "validation"), {"validation": 2.0})
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)
+            (path / "factor.json").write_text(json.dumps({"source": "$close"}))
+            self.assertEqual(grade(t, session, path, None, path), {"test": 2.0})
+
     def test_rules_and_public_budget(self):
         files = list((ROOT / "tasks/factor").glob("*/task.yaml"))
         self.assertEqual(len(files), 12)

@@ -2,6 +2,7 @@
 version: 2
 id: diagnosis_us_219
 kind: diagnosis
+difficulty: easy
 market: us
 objective: Review the implementation against this design. Score each close by the
   population standard deviation of the last three simple daily returns ending today,
@@ -9,6 +10,15 @@ objective: Review the implementation against this design. Score each close by th
   at max_weight without redistributing the excess. Take the largest common step from
   the actual weights toward these goals under the gross turnover limit. Keep residual
   cash.
+research_sources:
+- arxiv
+- openreview
+- github
+- akshare_news
+- akshare_reports
+- cninfo_announcements
+- alternative_news_cctv
+- financial_statements
 universe: sp500
 train:
 - 2024-10-01
@@ -36,5 +46,3 @@ portfolio:
   max_turnover: 0.4
   buy_fee: 0.0005
   sell_fee: 0.0015
-diagnosis: audit
-verifier: audit

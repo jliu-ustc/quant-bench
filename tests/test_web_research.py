@@ -10,8 +10,8 @@ from unittest.mock import MagicMock, Mock, patch
 import requests
 
 from quant_bench.contracts import CandidateError, DataUnavailable, Task
-from quant_bench.data import web_research as web
-from quant_bench.data.research_sources import collect
+from quant_bench.data.online_sources import web_research as web
+from quant_bench.data.online_sources.research_sources import collect
 from test_benchmark import sample
 
 
@@ -113,7 +113,7 @@ class WebResearchTests(unittest.TestCase):
         self.assertEqual([entry.args[0] for entry in sleep.call_args_list], [1, 2, 4])
 
     @patch("quant_bench.research.gateway.adapters.time.sleep")
-    @patch("quant_bench.data.research_material.subprocess.run")
+    @patch("quant_bench.data.online.subprocess.run")
     def test_report_worker_timeout_then_success(self, worker, sleep):
         row = dict(title="Report", abstract="Archived text", source="akshare_reports", url=URL,
                    available_at=STAMP, version="v1")

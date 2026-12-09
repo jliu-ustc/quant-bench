@@ -11,7 +11,7 @@ import yaml
 from pydantic import ValidationError
 
 from .contracts import Task
-from quant_bench.data.market.akshare import DEFAULT_MARKET_CONCURRENCY
+from quant_bench.data.online import DEFAULT_MARKET_CONCURRENCY
 
 
 class ConfigError(ValueError):
@@ -124,21 +124,7 @@ def external_settings(profile, directory, prefix, base):
     return command, env
 
 
-def configure_data(args, cfg, directory):
-    from .research.gpu import configure as gpu_config
-    try:
-        args.gpu = gpu_config(cfg.get("gpu"), directory)
-    except (TypeError, KeyError, ValueError) as exc:
-        raise ConfigError(f"GPU 配置无效 {exc}") from exc
-    if getattr(args, "online", False):
-        args.data_mode = "online"
-    else:
-        raw_mode = os.getenv("QUANT_BENCH_DATA_MODE") or setting(cfg, "data_mode") or "snapshot"
-        if raw_mode not in {"snapshot", "online"}:
-            raise ConfigError(f"data_mode 必须为 snapshot 或 online，当前为 {raw_mode}")
-        args.data_mode = raw_mode
-    if getattr(args, "snapshot", None) is None:
-        args.snapshot = task_snapshot(cfg, directory, args.task_definition)
+def configure_research(args, cfg, directory):
     from .data.snapshot.corpus import RESEARCH_SOURCES
     research = cfg.get("research")
     paths = section({} if research is None else research, "research", (*RESEARCH_SOURCES, "financials"))
@@ -160,6 +146,97 @@ def configure_data(args, cfg, directory):
     args.research_online = getattr(args, "research_online", False) or cfg.get("research_online", False)
     if not getattr(args, "research_cache", None) and (cache := setting(cfg, "research_cache")):
         args.research_cache = config_path(directory, cache)
+
+
+def freeze_research(cfg, directory, sources=None, *, digest_cache=None):
+    """Resolve versioned research inputs once for all methods in a Harbor experiment."""
+    from argparse import Namespace
+    from .data.snapshot.corpus import RESEARCH_SOURCES
+    kinds = None if sources is None else {k for k, names in RESEARCH_SOURCES.items() if set(names) & sources}
+    if kinds is not None and "research" in cfg:
+        wanted = kinds | ({"financials"} if "financial_statements" in sources else set())
+        cfg = {**cfg, "research": {k: v for k, v in cfg["research"].items() if k in wanted}}
+    options = Namespace(data_mode="snapshot")
+    configure_research(options, cfg, directory)
+    corpus = getattr(options, "research_corpus", os.getenv("QUANT_BENCH_RESEARCH_CORPUS"))
+    if isinstance(corpus, dict):
+        corpus = {k: str(path) for k, path in corpus.items()}
+    elif corpus:
+        corpus = str(Path(corpus).resolve())
+    financials = getattr(options, "financials", None)
+    if kinds is not None and not kinds:
+        corpus = {}
+    paths = list(corpus.values()) if isinstance(corpus, dict) else ([corpus] if corpus else [])
+    if financials:
+        paths.append(str(financials))
+    files = {}
+    saved = json.loads(digest_cache.read_text()) if digest_cache and digest_cache.is_file() else {}
+    for name in sorted(set(paths)):
+        path = Path(name)
+        stamp = research_file_stamp(path)
+        previous = saved.get(name, {})
+        digest = previous["sha256"] if previous.get("stamp") == stamp else research_digest(path, tuple(stamp))
+        if research_file_stamp(path) != stamp:
+            raise ConfigError(f"Research database changed during setup: {path}")
+        files[name] = {"sha256": digest, "stamp": stamp}
+    if digest_cache and any(saved.get(name) != entry for name, entry in files.items()):
+        from .harbor import store_json
+        store_json(digest_cache, {**saved, **files})
+    cache = getattr(options, "research_cache", None)
+    return {"mode": "online" if options.research_online else "offline", "corpus": corpus,
+            "financials": str(financials) if financials else None, "files": files,
+            "cache": str(cache) if options.research_online and cache else None}
+
+
+def research_file_stamp(path):
+    stat = path.stat()
+    return [stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_ino]
+
+
+from functools import lru_cache
+
+
+@lru_cache(maxsize=128)
+def research_digest(path, stamp):
+    from .data.snapshot.schema import sha256_file
+    digest = sha256_file(path)
+    if tuple(research_file_stamp(path)) != stamp:
+        raise ConfigError(f"Research database changed during hashing: {path}")
+    return digest
+
+
+def apply_frozen_research(args, research):
+    for name, info in research["files"].items():
+        path = Path(name)
+        stamp = research_file_stamp(path)
+        if stamp != info["stamp"] and research_digest(path, tuple(stamp)) != info["sha256"]:
+            raise ConfigError(f"Frozen research database changed: {name}")
+    args.research_online = research["mode"] == "online"
+    args.research_corpus = research["corpus"]
+    args.financials = research["financials"]
+    args.research_cache = research["cache"]
+
+
+def configure_data(args, cfg, directory):
+    from .research.gpu import configure as gpu_config
+    try:
+        args.gpu = gpu_config(cfg.get("gpu"), directory)
+    except (TypeError, KeyError, ValueError) as exc:
+        raise ConfigError(f"GPU 配置无效 {exc}") from exc
+    if getattr(args, "online", False):
+        args.data_mode = "online"
+    else:
+        raw_mode = os.getenv("QUANT_BENCH_DATA_MODE") or setting(cfg, "data_mode") or "snapshot"
+        if raw_mode not in {"snapshot", "online"}:
+            raise ConfigError(f"data_mode 必须为 snapshot 或 online，当前为 {raw_mode}")
+        args.data_mode = raw_mode
+    if getattr(args, "snapshot", None) is None:
+        args.snapshot = task_snapshot(cfg, directory, args.task_definition)
+    research = getattr(args, "frozen_research", None)
+    if research is None:
+        configure_research(args, cfg, directory)
+    else:
+        apply_frozen_research(args, research)
     verify_val = cfg.get("verify_snapshot", True)
     if type(verify_val) is not bool:
         raise ConfigError("verify_snapshot 必须是布尔值")
@@ -377,3 +454,19 @@ def task_snapshot(config, directory, task):
         if (pool / "manifest.json").is_file():
             return pool
     return root
+
+
+# === Packaged resource root lookup (from resources.py) ===
+"""Locate versioned resources in a source checkout or an installed distribution."""
+from pathlib import Path
+import sysconfig
+
+
+def resource_root():
+    checkout = Path(__file__).resolve().parents[2]
+    if (checkout / "tasks/factor").is_dir() and (checkout / "pyproject.toml").is_file():
+        return checkout
+    installed = Path(sysconfig.get_path("data")) / "share/quant-bench"
+    if not (installed / "tasks").is_dir():
+        raise FileNotFoundError(f"QuantBench task resources missing: {installed}")
+    return installed

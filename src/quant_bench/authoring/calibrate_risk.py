@@ -11,12 +11,12 @@ import pandas as pd
 from quant_bench.contracts import Task
 from quant_bench.data.session import Session
 from quant_bench.data.snapshot import LocalSnapshotStore
-from quant_bench.evaluation import portfolio
-from quant_bench.evaluation.allocation import AllocationMonitor, RiskHistory, rules_digest
-from quant_bench.evaluation.allocation_controls import allocate
-from quant_bench.evaluation.allocation_signals import fixed_signals
+from quant_bench.evaluation.portfolio import backtest as portfolio
+from quant_bench.evaluation.portfolio.allocation import AllocationMonitor, RiskHistory, rules_digest
+from quant_bench.evaluation.portfolio.controls import allocate
+from quant_bench.evaluation.portfolio.allocation import reference_predictions
 from quant_bench.evaluation.drivers.portfolio_risk import RiskEstimate
-from quant_bench.resources import resource_root
+from quant_bench.run_config import resource_root
 from datetime import timedelta
 from quant_bench.harbor import store_json
 
@@ -76,9 +76,9 @@ def development(args, store):
         mask = panel.index.get_level_values("date").to_period("Q") == period
         quarters[name] = (panel.loc[mask], bounds)
 
-    def compare(task):
+    def compare(task, model):
         ses = session_for(task, store)
-        signals = pd.concat([fixed_signals(ses, stage, features=features)
+        signals = pd.concat([reference_predictions(ses, stage, model=model)
                              for stage in ("train", "validation")])
         gains = []
         for quarter, (bars, bounds) in quarters.items():
@@ -90,7 +90,7 @@ def development(args, store):
             gain = dict(selection=ranked["raw_utility"]-float(np.mean(nulls)),
                         timing=timed["raw_utility"]-steady["raw_utility"])
             gains.append(gain)
-            stats.append(dict(market=market, horizon=task.horizon, model=task.allocation_rules.signal_model,
+            stats.append(dict(market=market, horizon=task.horizon, model=model,
                               quarter=quarter, ranked=ranked, shuffled=nulls, timed=timed, steady=steady, **gain))
         frame = pd.DataFrame(gains)
         strong = (frame.mean()>0) & ((frame>0).mean()>=0.75)
@@ -100,14 +100,12 @@ def development(args, store):
         task = calibration_task(h)
         # The screening policy precedes calibration and is independent of published limits.
         task.portfolio.max_turnover = 0.20
-        task.allocation_rules.signal_model = "ridge"
         task.allocation_rules.tracking_limit_pp = 4.
         task.allocation_rules.quarterly_allowance = 12.
-        ridge, strong, means = compare(task)
+        ridge, strong, means = compare(task, "ridge")
         chosen, signals = "ridge", ridge
         if not strong.any():
-            task.allocation_rules.signal_model = "lightgbm"
-            other, better, other_means = compare(task)
+            other, better, other_means = compare(task, "lightgbm")
             if better.any() and other_means.mean() > means.mean():
                 chosen, signals = "lightgbm", other
         choices[str(h)] = chosen
@@ -120,9 +118,8 @@ def development(args, store):
     for h in (1,5):
         task = calibration_task(h)
         task.portfolio.max_turnover = turnover
-        task.allocation_rules.signal_model = choices[str(h)]
         ses = session_for(task,store)
-        sig = pd.concat([fixed_signals(ses,s) for s in ("train","validation")])
+        sig = pd.concat([reference_predictions(ses, s, model=choices[str(h)]) for s in ("train","validation")])
         for quarter,(bars,bounds) in quarters.items():
             for method in ("equal","retain"):
                 _, rows = native(task,history,bars,bounds,sig,method,source.confirmed_open_halt)

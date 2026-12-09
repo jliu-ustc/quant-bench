@@ -1,4 +1,4 @@
-from .factor import formula
+from .factor.expressions import formula
 from .metrics import factor_metrics, member_values, open_to_open_returns
 
 
@@ -17,19 +17,19 @@ def evaluate(task, session, source, stage):
 def score_submission(task, session, root, image, stage, *, component="full", output=None, deadline=None):
     import time
     deadline = min(deadline or float("inf"), time.monotonic() + task.grading_seconds)
-    if task.diagnosis == "audit":
-        from .audit import score_audit
+    if task.kind == "diagnosis":
+        from .diagnosis.audit import score_audit
         return score_audit(task, session, root, image, stage, deadline)
-    if task.diagnosis == "fraction":
-        from .fraction import score_fraction
+    if task.kind == "strategy_improvement":
+        from .diagnosis.fraction import score_fraction
         return score_fraction(task, session, root, image, stage, deadline, output)
-    if task.prediction_level:
+    if task.kind == "prediction":
         from .prediction import score_bundle
         return score_bundle(task, session, root, image, stage, task.grading_seconds, deadline=deadline, output=output)
-    if task.allocation_rules:
-        from .allocation import score_portfolio
+    if task.kind == "portfolio":
+        from .portfolio.allocation import score_portfolio
         return score_portfolio(task, session, root, image, stage, deadline=deadline, output=output)
-    if task.end_to_end_level:
+    if task.kind == "end_to_end":
         from .end_to_end import score_submission as score_pipeline
         return score_pipeline(task, session, root, image, stage, component=component, output=output, deadline=deadline)
     raise ValueError(f"no registered code verifier for {task.id}")

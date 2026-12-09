@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from quant_bench.data.market import us as us
+from quant_bench.collect import market_us as us
 
 
 class Fixture:

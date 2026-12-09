@@ -25,7 +25,7 @@ def windows(start):
 
 
 def enabled(task):
-    return (task.version == 2 and task.kind != "diagnosis"
+    return (task.version == 2 and not task.diagnosis
             and not task.admission and not task.walk_forward_fold)
 
 
@@ -66,27 +66,30 @@ def _versioned_forecast(row):
     )
 
 
-def aggregate(rows):
-    """Accept only complete, non-duplicated trios sharing metric and data version."""
+def aggregate(rows, *, repeats=1):
+    """Average the configured attempts within each quarter; require all three quarters."""
     groups = defaultdict(list)
     for row in rows:
         task_id = row.get("task_id") or ""
         base, sep, suffix = task_id.rpartition("_wf")
         if sep and base and suffix in ("1", "2", "3"):
-            groups[base, row.get("harness"), row.get("model")].append((int(suffix), row))
+            groups[base, row.get("harness"), row.get("model"), row.get("research_mode", "unrecorded")].append((int(suffix), row))
     output = []
-    for (base, harness, model), items in groups.items():
+    for (base, harness, model, mode), items in groups.items():
         metrics = {r.get("primary_metric") for _, r in items if r.get("primary_metric")}
         key = next(iter(metrics)) if len(metrics) == 1 else None
         values = []
         for number in FOLDS:
             matches = [r for fold, r in items if fold == number]
-            row = matches[0] if len(matches) == 1 else {}
-            value = (row.get("metrics") or {}).get(key)
-            valid = (row.get("status") == "scored" and key and row.get("primary_metric") == key
-                     and (row.get("metrics") or {}).get("eligibility", "eligible") == "eligible"
-                     and type(value) in (int, float) and math.isfinite(value))
-            values.append(value if valid else None)
+            scores = []
+            for row in matches:
+                metrics = row.get("metrics") or {}
+                value = metrics.get(key)
+                if (row.get("status") == "scored" and key and row.get("primary_metric") == key
+                        and metrics.get("eligibility", "eligible") == "eligible"
+                        and type(value) in (int, float) and math.isfinite(value)):
+                    scores.append(value)
+            values.append(fmean(scores) if len(scores) == len(matches) == repeats else None)
         same_data = len({r.get("snapshot_sha256") for _, r in items}) == 1
         rules = {r.get("rules_sha256") for _, r in items}
         same_rules = key != "portfolio_utility" or len(rules) == 1
@@ -105,8 +108,14 @@ def aggregate(rows):
                     or not all(type(x) in (int, float) and math.isfinite(x) for x in gains)):
                 score = None
             else:
-                score = fmean(gains) - penalties.pop() * pstdev(gains)
-        output.append(dict(task_id=base, harness=harness, model=model, policy=POLICY,
+                # Penalize differences across quarter/group scenarios after averaging attempts.
+                by_scenario = defaultdict(list)
+                for (fold, _), group in zip(items, scenes, strict=True):
+                    for scene in group:
+                        by_scenario[fold, scene["group"]].append(scene["incremental_ic"])
+                scenario_means = [fmean(g) for g in by_scenario.values()]
+                score = fmean(scenario_means) - penalties.pop() * pstdev(scenario_means)
+        output.append(dict(task_id=base, harness=harness, model=model, research_mode=mode, policy=POLICY,
                            primary_metric=key, quarters=values, score=score,
                            status="scored" if score is not None else "no_valid_score"))
     return output

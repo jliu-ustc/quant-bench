@@ -11,9 +11,9 @@ import unittest
 from unittest.mock import patch
 import yaml
 
-from quant_bench.contracts import CandidateError
+from quant_bench.contracts import CandidateError, Task
 from quant_bench.research.gpu import TOOLS, configure, eligible
-from quant_bench.research.gpu_backend import CLIBackend, JobSpec, read_outputs
+from quant_bench.research.gpu import CLIBackend, JobSpec, read_outputs
 from quant_bench.research.gateway.mcp_server import build_server
 from quant_bench.runner import Run
 from test_v3 import sample, fixture, set_prices
@@ -68,8 +68,8 @@ class GPU(unittest.TestCase):
             self.assertTrue(set(TOOLS) <= {t.name for t in asyncio.run(server.list_tools())})
             self.assertNotIn("charged_group",server.instructions)
         self.assertFalse(eligible(sample("diagnosis")))
-        self.assertFalse(eligible(sample("diagnosis").model_copy(update={"diagnosis":"audit"})))
-        self.assertTrue(eligible(sample("diagnosis").model_copy(update={"diagnosis":"improve"})))
+        improved = Task.load(Path(__file__).resolve().parents[1] / "tasks/strategy_improvement/rebalance_medium_001/task.yaml")
+        self.assertTrue(eligible(improved))
         for k in ("factor", "portfolio","prediction","end_to_end"):
             self.assertTrue(eligible(sample(k)))
         self.config["max_concurrent_jobs"] = 2

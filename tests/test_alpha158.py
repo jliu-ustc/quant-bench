@@ -12,7 +12,7 @@ from qlib.data.base import Feature
 from qlib.utils import parse_field
 
 from quant_bench.contracts import CandidateError, MissingCapability, Task
-from quant_bench.evaluation.alpha158 import factors, vwap
+from quant_bench.evaluation.factor.expressions import factors, vwap
 from quant_bench.evaluation.prediction import batches
 from quant_bench.runner import Run
 from test_benchmark import ROOT, TestSkill
@@ -54,14 +54,20 @@ class Alpha158Tests(unittest.TestCase):
         self.assertEqual(set(request["rows"][0]), {"date", "symbol", *full.columns})
         json.dumps(request, allow_nan=False)
 
-    def test_snapshot_vwap_only_requires_traded_member_days(self):
-        panel = self.panel.drop(columns="amount").assign(raw_vwap=5., hfq_factor=2., in_universe=True)
-        panel.loc[panel.index[0], ["raw_vwap", "in_universe"]] = [np.nan, False]
-        values = vwap(panel)
-        self.assertTrue(np.isnan(values.iloc[0]))
-        self.assertTrue(values.iloc[1:].eq(10.).all())
-        with self.assertRaises(MissingCapability):
-            vwap(panel.assign(in_universe=True))
+    def test_vwap_only_requires_traded_member_days(self):
+        bars = pd.DataFrame({
+            "volume": [10, 10, 0, 10],
+            "in_universe": [False, False, True, True],
+            "hfq_factor": 2.,
+        })
+        for field, data in (("raw_vwap", [5., np.nan, np.nan, 6.]),
+                            ("amount", [50., np.nan, np.nan, 60.])):
+            with self.subTest(field=field):
+                panel = bars.assign(**{field: data})
+                np.testing.assert_allclose(vwap(panel), [10., np.nan, np.nan, 12.], equal_nan=True)
+                panel.loc[1, "in_universe"] = True
+                with self.assertRaises(MissingCapability):
+                    vwap(panel)
 
     def test_missing_amount(self):
         with self.assertRaises(MissingCapability):

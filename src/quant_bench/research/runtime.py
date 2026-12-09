@@ -15,9 +15,9 @@ import time
 import uuid
 
 from quant_bench.contracts import CandidateError, PYTHON_BUDGET_EXHAUSTED
-from quant_bench.data.policy import FIELDS
+from quant_bench.data.session import FIELDS
 from quant_bench.data.session import member_rows
-from quant_bench.evaluation.factor import factor_bars
+from quant_bench.evaluation.factor.expressions import factor_bars
 from quant_bench.evaluation.metrics import open_to_open_returns
 
 IMAGE = "quant-bench-research:1"
@@ -165,7 +165,7 @@ class Research:
             panel = inputs(self.run.session, "train")
             filename = "features.csv" if self.run.task.feature_library else "bars.csv"
         elif self.run.task.prediction_level:
-            from ..evaluation.forecast import train_table
+            from ..evaluation.prediction import train_table
             panel = train_table(self.run.session)
             filename = "features.csv"
         elif self.run.task.feature_library:
@@ -178,8 +178,12 @@ class Research:
             panel = panel.loc[member_rows(bars).index].copy()
             panel["y"] = open_to_open_returns(bars, horizon=self.run.task.horizon).T.stack()
             if self.run.task.allocation_rules:
-                from ..evaluation.allocation_signals import fixed_signals
-                panel["signal"] = fixed_signals(self.run.session, "train").T.stack()
+                from ..evaluation.portfolio.allocation import allocation_inputs
+                holding_list, rankings = allocation_inputs(self.run.task, bars)
+                if holding_list is not None:
+                    panel["required_holding"] = holding_list.T.stack()
+                if rankings is not None:
+                    panel["rank"] = rankings.T.stack()
         self.temp = tempfile.TemporaryDirectory(dir="/dev/shm", prefix="qb-train-")
         data = Path(self.temp.name) / "train.csv"
         try:

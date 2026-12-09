@@ -5,6 +5,7 @@ import io
 from contextlib import redirect_stdout
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -13,7 +14,7 @@ from unittest.mock import patch
 import yaml
 
 from quant_bench import cli
-from quant_bench.agent.adapters import ADAPTERS
+from quant_bench.agent.runtime import ADAPTERS
 from quant_bench.harbor import ROOT
 from quant_bench.run_config import ConfigError, configure
 
@@ -79,6 +80,40 @@ class ProfileTests(unittest.TestCase):
             alias = self.load("alias")
             self.assertEqual((alias.agent, alias.adapter), ("alias", kind))
 
+    def test_supervisor_import_without_evaluator_dependencies(self):
+        script = (
+            "import sys\n"
+            "sys.modules.update(numpy=None, mcp=None)\n"
+            "from quant_bench.agent.runtime import wait_for_agent\n"
+        )
+        subprocess.run([sys.executable, "-B", "-c", script], check=True,
+                       env=dict(os.environ, PYTHONPATH=str(Path(cli.__file__).resolve().parents[1])))
+
+    def test_frozen_research_mode_and_database(self):
+        from argparse import Namespace
+        from quant_bench.run_config import apply_frozen_research, freeze_research
+        papers = self.tmp / "papers-v1.sqlite"
+        papers.write_bytes(b"frozen database fixture")
+        cfg = {"research": {"papers": papers.name}}
+        offline = freeze_research(cfg, self.tmp)
+        cfg["research_online"] = True
+        online = freeze_research(cfg, self.tmp)
+        self.assertEqual((offline["mode"], online["mode"]), ("offline", "online"))
+        for record, expected in [(offline, False), (online, True)]:
+            args = Namespace()
+            apply_frozen_research(args, record)
+            self.assertEqual(args.research_online, expected)
+            self.assertEqual(args.research_corpus, {"papers": str(papers)})
+        copy = papers.with_suffix(".copy")
+        copy.write_bytes(papers.read_bytes())
+        copy.replace(papers)
+        apply_frozen_research(args, offline)
+        cfg["research"]["news"] = "absent-news.sqlite"
+        self.assertEqual(freeze_research(cfg, self.tmp, {"arxiv"})["files"].keys(), offline["files"].keys())
+        papers.write_bytes(b"changed after preparation")
+        with self.assertRaises(ConfigError):
+            apply_frozen_research(args, offline)
+
     def test_only_selected_profile_is_materialized(self):
         from quant_bench.harbor.matrix import prepare
         self.cfg.update(matrix=[dict(tasks=["factor_cn_1d_easy"], methods=["mine"], windows=[1])],
@@ -87,6 +122,7 @@ class ProfileTests(unittest.TestCase):
         with patch("quant_bench.harbor.matrix.LocalSnapshotStore") as store:
             snap = store.return_value.__enter__.return_value
             snap.snapshot_sha256, snap.snapshot_id = "test", "market"
+            snap.max_cutoff_date = None
             job, = prepare(self.path, self.tmp / "experiment")
         self.assertEqual(job["agents"][0]["kwargs"], {"profile":"mine"})
         for credential in ("test-only-value", "CLIENT_KEY", "my agent.py"):

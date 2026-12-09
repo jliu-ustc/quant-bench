@@ -4,7 +4,7 @@ from pathlib import Path
 import sys
 
 from harbor_profile import arguments, run_profiles
-from quant_bench.agent.supervision import EXIT_GRACE_SECONDS
+from quant_bench.agent.runtime import EXIT_GRACE_SECONDS
 from quant_bench.harbor import load_json
 
 

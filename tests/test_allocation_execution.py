@@ -6,8 +6,8 @@ import numpy as np
 import pandas as pd
 
 from quant_bench.contracts import Task
-from quant_bench.evaluation.market_fills import match_open, share_caps
-from quant_bench.evaluation.portfolio import score
+from quant_bench.evaluation.portfolio.backtest import match_open, share_caps
+from quant_bench.evaluation.portfolio.backtest import score
 from quant_bench.walk_forward import aggregate
 
 

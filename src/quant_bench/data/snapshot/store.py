@@ -15,7 +15,7 @@ import pandas as pd
 import pyarrow.parquet as pq
 
 from quant_bench.contracts import DataConflict, DataUnavailable, MissingCapability
-from quant_bench.data.policy import BARS, CALENDAR, FIELDS, SHANGHAI, TENCENT_BARS
+from quant_bench.data.session import BARS, CALENDAR, FIELDS, SHANGHAI, TENCENT_BARS
 from quant_bench.data.snapshot.corpus import RESEARCH_SOURCES, LocalResearchStore
 from quant_bench.data.snapshot.pools import pool_manifest, pool_paths, read_union
 from quant_bench.data.snapshot.schema import (
@@ -134,7 +134,9 @@ class LocalSnapshotStore:
             self._corpus_paths = {None: Path(research_corpus).expanduser().resolve()}
         else:
             bundled = self.root / "research" / "research_corpus.sqlite"
-            self._corpus_paths = {None: bundled} if bundled.is_file() else None
+            typed = {kind: self.root / f"research/{kind}.sqlite" for kind in RESEARCH_SOURCES
+                     if f"research/{kind}.sqlite" in self.manifest.files}
+            self._corpus_paths = typed or ({None: bundled} if bundled.is_file() else None)
         for path in (self._corpus_paths or {}).values():
             if not Path(path).is_file():
                 raise DataUnavailable(f"research corpus not found: {path}")

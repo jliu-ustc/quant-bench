@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, time as dt_time, timedelta
 from typing import Any
 
-from quant_bench.data.policy import research_visible
+from quant_bench.data.session import research_visible
 from .config import (
     AuditRejection,
     BLOCKED_SOURCE_REASONS,
@@ -259,8 +259,13 @@ class IngressAuditor:
         cutoff = self.resolve_cutoff(as_of)
         effective_query: Any = cleaned
 
+        if category == "news" and len(sources) > 1:
+            by_date = bool(re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", cleaned.split()[0]))
+            sources = tuple(s for s in sources if (s == "alternative_news_cctv") == by_date)
+            if not sources:
+                raise AuditRejection("REJECT_INVALID_QUERY", "no enabled news source accepts this query")
         single = sources[0] if len(sources) == 1 else None
-        if single in SYMBOL_SCOPED_SOURCES:
+        if any(s in SYMBOL_SCOPED_SOURCES for s in sources):
             symbol = cleaned.split()[0]
             if not SYMBOL_RE.fullmatch(symbol):
                 raise AuditRejection("REJECT_INVALID_SYMBOL", f"invalid stock symbol {symbol!r}", field_name="query", source=single)

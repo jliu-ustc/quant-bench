@@ -51,8 +51,11 @@ def audit_levels(rows):
     return levels
 
 
-def summarize(job):
+def summarize(job, *, repeats=None):
     from ..walk_forward import aggregate
+    manifest = job.parent / "experiment.json"
+    experiment = json.loads(manifest.read_text()) if manifest.is_file() else {}
+    mode = experiment.get("research", {}).get("mode", "unrecorded")
     rows = []
     for directory in sorted(p.parent for p in job.glob("*/config.json")):
 
@@ -96,6 +99,7 @@ def summarize(job):
                 "failure_stage": failure_stage,
                 "harbor_exception": exception_type,
                 "task_id": bench.get("task_id") or Path((config.get("task") or {}).get("path") or "").name or None,
+                "research_mode": bench.get("research_mode", mode),
                 "snapshot_sha256": bench.get("snapshot_sha256"),
                 "evaluator": bench.get("evaluator"),
                 "rules_sha256": bench.get("rules_sha256"),
@@ -120,8 +124,12 @@ def summarize(job):
     counts = Counter(r["status"] for r in rows)
     audit = audit_summary(rows)
     levels = audit_levels(rows)
-    wfo = aggregate(rows)
+    if repeats is None:
+        group = experiment.get("groups", {}).get(job.name, {})
+        repeats = group.get("repeats", 1)
+    wfo = aggregate(rows, repeats=repeats)
     return {
+        "research_mode": mode,
         **({"walk_forward": wfo} if wfo else {}),
         **({"audit_levels": levels} if levels else {}),
         **({"audit": audit} if any(audit["counts"].values()) else {}),
@@ -138,7 +146,7 @@ def print_job_scores(job, stream):
 
     summary = summarize(job)
     print(
-        f"QuantBench · {job.name} · 已评分 {summary['scored']}/{summary['started']} 场",
+        f"QuantBench · {job.name} · 检索 {summary['research_mode']} · 已评分 {summary['scored']}/{summary['started']} 场",
         file=stream,
     )
     for item in summary.get("walk_forward", []):
@@ -186,12 +194,13 @@ def refresh(experiment):
     with (experiment / ".summary.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         config = load_json(experiment / "experiment.json")
+        mode = config.get("research", {}).get("mode", "unrecorded")
         rows = []
         grouped = {}
         by_group = {}
         for name, group in config["groups"].items():
             job = experiment / name
-            report = summarize(job)
+            report = summarize(job, repeats=group.get("repeats", 1))
             by_group[name] = {k: v for k, v in report.items() if k != "trials"}
             for row in report["trials"]:
                 row["group"] = name
@@ -202,12 +211,12 @@ def refresh(experiment):
         aggregate_rows = []
         for (task, method, model, budget), trials in grouped.items():
             values = [r["metrics"][r["primary_metric"]] for r in trials if r["status"]=="scored"]
-            item=dict(task=task, method=method, model=model, budget_override=json.loads(budget),
+            item=dict(task=task, method=method, model=model, research_mode=mode, budget_override=json.loads(budget),
                       valid=len(values), total=len(trials), mean=mean(values) if values else None)
             if len(values)>1:
                 item["std"]=stdev(values)
             aggregate_rows.append(item)
-        store_json(experiment / "summary.json", {"trials":rows, "scores":aggregate_rows, "groups":by_group})
+        store_json(experiment / "summary.json", {"research_mode":mode, "trials":rows, "scores":aggregate_rows, "groups":by_group})
 
 
 def update_native_result(trial):
@@ -217,7 +226,7 @@ def update_native_result(trial):
     from harbor.utils.pass_at_k import compute_pass_at_k_by_evals
     from harbor.metrics.mean import Mean
     from harbor.models.job.result import JobStats
-    from harbor.models.trial.result import TrialResult
+    from harbor.models.trial.result import ExceptionInfo, TrialResult
     from . import load_json, store_json
 
     job = trial.parent
@@ -230,13 +239,18 @@ def update_native_result(trial):
         if not data.get("finished_at"):
             return
         official = load_json(trial / "verifier/result.json")
-        if official["status"] == "infrastructure_failure":
-            return
-        data["verifier_result"] = {"rewards":load_json(trial / "verifier/reward.json")}
         error = data.get("exception_info") or {}
-        if error and ("grading failed; see" in error.get("exception_message","")
-                      or error.get("exception_type") == "VerifierTimeoutError"):
-            data["exception_info"] = None
+        grading_error = ("grading failed; see" in error.get("exception_message", "")
+                         or error.get("exception_type") == "VerifierTimeoutError")
+        if official["status"] == "infrastructure_failure":
+            data["verifier_result"] = None
+            if not error or grading_error:
+                failure = RuntimeError(f"grading failed; see {trial / 'verifier/result.json'}: {official.get('error', '')}")
+                data["exception_info"] = ExceptionInfo.from_exception(failure).model_dump(mode="json")
+        else:
+            data["verifier_result"] = {"rewards": load_json(trial / "verifier/reward.json")}
+            if grading_error:
+                data["exception_info"] = None
         parsed = TrialResult.model_validate(data)
         data["reward_valid"] = parsed.reward_valid
         store_json(completed, data)

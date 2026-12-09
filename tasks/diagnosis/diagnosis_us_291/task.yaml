@@ -2,6 +2,7 @@
 version: 2
 id: diagnosis_us_291
 kind: diagnosis
+difficulty: hard
 market: us
 objective: Audit a rolling market forecast and inverse-risk portfolio. At each close
   T, train on the last three samples with fully observed labels. For sample d, y[d]
@@ -11,6 +12,15 @@ objective: Audit a rolling market forecast and inverse-risk portfolio. At each c
   then cap at max_weight without redistribution. Otherwise the ideal target is all
   cash. Move from actual weights as far as allowed toward these targets under the
   gross turnover limit. The supplied time series and risk snapshots are synthetic.
+research_sources:
+- arxiv
+- openreview
+- github
+- akshare_news
+- akshare_reports
+- cninfo_announcements
+- alternative_news_cctv
+- financial_statements
 universe: sp500
 train:
 - 2024-10-01
@@ -38,5 +48,3 @@ portfolio:
   max_turnover: 0.4
   buy_fee: 0.0005
   sell_fee: 0.0015
-diagnosis: audit
-verifier: audit

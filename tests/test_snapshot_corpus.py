@@ -4,12 +4,58 @@ import unittest
 from pathlib import Path
 
 from quant_bench.contracts import CandidateError, Task
-from quant_bench.data.corpus import split_research
+from quant_bench.collect.corpus import split_research
 from quant_bench.data.snapshot.corpus import CorpusWriter, LocalResearchStore
 from test_benchmark import sample
 
 
 class SnapshotCorpusTests(unittest.TestCase):
+    def test_typed_enrichment_reopens_same_database(self):
+        from contextlib import closing
+        from datetime import datetime, timezone
+        from unittest.mock import patch
+        import json
+        from quant_bench.collect.corpus import enrich_snapshot_corpus
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root/"research").mkdir()
+            papers = root/"research/papers.sqlite"
+            def add(writer, version):
+                writer.upsert_document(source="arxiv", title="Market signals", abstract=version,
+                    version=version, available_at="2023-01-01T00:00:00Z", url="https://arxiv.org/abs/"+version)
+            with CorpusWriter(papers) as writer:
+                add(writer, "2212.00001v1")
+                writer.finalize()
+            manifest = {"snapshot_id":"fixture","coverage":{"first_date":"2022-01-01","last_date":"2023-12-31"},
+                        "files":{"research/papers.sqlite":{}}}
+            (root/"manifest.json").write_text(json.dumps(manifest))
+            def ingest(writer, *args, **kwargs):
+                add(writer, "2212.00002v1")
+                return {"added":1}
+            with patch("quant_bench.collect.corpus._ingest_arxiv_bulk", side_effect=ingest), patch(
+                    "quant_bench.collect.corpus.verify_snapshot", return_value={"checks":{}}):
+                report = enrich_snapshot_corpus(root,sources=("arxiv",))
+            self.assertEqual(report["total_documents"], 2)
+            self.assertEqual(json.loads((root/"manifest.json").read_text())["files"]["research/papers.sqlite"]["rows"],2)
+            self.assertFalse((root/"research/research_corpus.sqlite").exists())
+            with closing(LocalResearchStore(papers)) as store:
+                self.assertEqual(store.document_count(), 2)
+                rows, status = store.search_source("arxiv","2212.00002v1",datetime(2024,1,1,tzinfo=timezone.utc))
+                self.assertEqual((status, len(rows)), ("ok",1))
+
+    def test_uncovered_report_symbol_does_not_end_collection(self):
+        from datetime import datetime, timezone
+        from unittest.mock import patch
+        from quant_bench.collect.corpus import collect_documents
+        data = [([], "no_coverage"), ([dict(title="Analyst report", abstract="EPS estimates",
+            version="r1", available_at="2023-06-01T00:00:00+00:00",url="https://example.org/r1")], "ok")]
+        with tempfile.TemporaryDirectory() as tmp, patch("quant_bench.collect.corpus.research_sources.collect",side_effect=data):
+            with self.assertLogs("quant_bench.collect.corpus", level="INFO") as log:
+                total = collect_documents("reports", {"source":"akshare_reports"}, ["AAA","BBB"],
+                    datetime(2023,1,1,tzinfo=timezone.utc),datetime(2024,1,1,tzinfo=timezone.utc),Path(tmp)/"reports.sqlite")
+            self.assertIn("akshare_reports has no reports for AAA", log.output[0])
+            self.assertEqual(total,1)
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)

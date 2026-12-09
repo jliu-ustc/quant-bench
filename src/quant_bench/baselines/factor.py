@@ -4,8 +4,8 @@ import random
 import numpy as np
 from qlib.contrib.data.loader import Alpha158DL
 
-from quant_bench.evaluation.factor import formula
-from quant_bench.evaluation.mining import validate_expression
+from quant_bench.evaluation.factor.expressions import formula
+from quant_bench.evaluation.factor.mining import validate_expression
 
 METHODS = ("alpha158", "grid", "gp", "ridge")
 SEED = 1207

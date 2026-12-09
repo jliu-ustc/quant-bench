@@ -6,9 +6,9 @@ import os
 import tempfile
 import threading
 from pathlib import Path
-from .diagnostics import diagnostic_text
+from .report import diagnostic_text
 from .contracts import CandidateError, DataConflict, DataUnavailable, MissingCapability, PREDICTION_PRIMARY_METRIC
-from .data.policy import FIELDS
+from .data.session import FIELDS
 from .data.session import PartitionUnavailable, Session
 from .research.gateway import GatewayConfig, ResearchGateway
 from .research.gateway.market import TrainingMarket
@@ -18,7 +18,7 @@ from .contracts import required_files
 from .evaluation import score_submission
 from .research.runtime import Research
 from .research import gpu as gpu_jobs
-from .trace import TOOLS, request_summary, safe_error, request_tag
+from .report import TOOLS, request_summary, safe_error, request_tag
 from .report import Report, fingerprint
 from .factor_library import FactorLibrary, FactorReference
 
@@ -56,6 +56,8 @@ class Run:
             universe = training.columns
             members_by_day = {day.date(): frozenset(training.columns[row])
                               for day, row in zip(training.index, training.to_numpy())}
+        if financials_path is None and snapshot_store and "research/financials.sqlite" in snapshot_store.manifest.files:
+            financials_path = snapshot_store.root / "research/financials.sqlite"
         config = GatewayConfig(
             research_deadline=task.research_deadline, market_period=task.train, market=task.market, allowed_markets=(task.market,),
             universe=frozenset(universe),
@@ -255,7 +257,7 @@ class Run:
             if not valid:
                 raise CandidateError("missing or oversized submission")
             if self.task.mining_rules:
-                from .evaluation.mining import validate_expression
+                from .evaluation.factor.mining import validate_expression
                 validate_expression(source)
             self.publish_submission(source=source)
             if self.library_batch:
@@ -319,8 +321,8 @@ class Run:
                     if self.task.version == 1:
                         metrics = score_bundle(self.task, self.session, snapshot, self.research.image, "validation",
                                                120, deadline=deadline)
-                    elif self.task.allocation_rules:
-                        from .evaluation.allocation import score_trial
+                    elif self.task.kind == "portfolio" and self.task.difficulty:
+                        from .evaluation.portfolio.allocation import score_trial
                         metrics = score_trial(self.task, self.session, snapshot, self.research.image, deadline)
                     else:
                         metrics = score_submission(self.task, self.session, snapshot, self.research.image, "validation",
@@ -375,7 +377,7 @@ class Run:
 
     def score(self, source, stage):
         if self.task.mining_rules:
-            from .evaluation.mining import score
+            from .evaluation.factor.mining import score
             return score(self.task, self.session, source, stage)
         if self.library:
             return self.library.score(self.task, self.session, source, stage)

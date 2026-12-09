@@ -2,7 +2,7 @@ import math
 import unittest
 import pandas as pd
 from quant_bench.contracts import Trading, MissingCapability
-from quant_bench.evaluation.portfolio import score as backtest
+from quant_bench.evaluation.portfolio.backtest import score as backtest
 
 
 def score(strategy, panel, period, rules):

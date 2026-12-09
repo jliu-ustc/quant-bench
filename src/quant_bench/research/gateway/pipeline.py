@@ -9,9 +9,9 @@ from datetime import datetime
 from typing import Any, Callable
 
 from quant_bench.contracts import DataUnavailable
-from quant_bench.data.papers.postprocess import dedup, rank
-from quant_bench.data.financials.store import FinancialStatements
-from quant_bench.data.policy import research_visible
+from quant_bench.research.gateway.paper_ranking import dedup, rank
+from quant_bench.data.snapshot.financials import FinancialStatements
+from quant_bench.data.session import research_visible
 from quant_bench.data.snapshot.corpus import LocalResearchStore
 from quant_bench.data.snapshot.store import LocalSnapshotStore
 from .adapters import SubprocessUpstreamAdapter, UpstreamAdapter
@@ -44,7 +44,7 @@ class ResearchGateway:
     ):
         self.config = config
         self.financials = (FinancialStatements(config.financials_path)
-                           if "financial_statements" in config.allowed_sources else None)
+                           if config.financials_path and "financial_statements" in config.allowed_sources else None)
         self.audit = AuditLogger(callback=event_callback, jsonl_path=config.audit_log_path)
         self.auditor = IngressAuditor(config)
         self.verifier = EgressVerifier(self.audit)
@@ -162,8 +162,9 @@ class ResearchGateway:
         if corpus is not None and source in corpus.available_sources():
             raw_rows, status = corpus.search_source(source, query, cutoff)
             verified = self.verifier.verify_batch(raw_rows, expected_source=source, cutoff=cutoff)
-            # Offline replay can still hit an existing cache after a local arXiv miss.
-            if verified or source != "arxiv" or not self.config.allow_arxiv_online_fallback:
+            # A source hit stays local. Online runs may fill missing coverage from the same source.
+            if verified or (source == "arxiv" and not self.config.allow_arxiv_online_fallback) or (
+                    mode == "offline_only" and source != "arxiv"):
                 self.audit.emit(
                     "audit_corpus_hit",
                     source=source,
@@ -302,8 +303,12 @@ class ResearchGateway:
                 s = req.sources[0]
                 groups[s], statuses[s] = self._fetch_verified_source(s, req.query, req.cutoff)
             else:
+                queries = {s: self.auditor.validate_search(query=query, source=s, as_of=as_of,
+                                                           category=category, start_date=start_date).query
+                           for s in req.sources}
                 with ThreadPoolExecutor(max_workers=len(req.sources)) as pool:
-                    pending = {s: pool.submit(self._fetch_verified_source, s, req.query, req.cutoff) for s in req.sources}
+                    pending = {s: pool.submit(self._fetch_verified_source, s, q, req.cutoff)
+                               for s, q in queries.items()}
                     for s, fut in pending.items():
                         groups[s], statuses[s] = fut.result()
 
@@ -331,8 +336,8 @@ class ResearchGateway:
         }
 
     def _merge_and_rank(self, groups: dict[str, list[dict]], sources: tuple[str, ...], raw_query: str) -> list[dict]:
-        if len(sources) == 1 and sources[0] in set(NEWS_SOURCES) | set(CODE_SOURCES):
-            items = groups[sources[0]]
+        if all(source in NEWS_SOURCES or source in CODE_SOURCES for source in sources):
+            items = [item for source in sources for item in groups[source]]
             return sorted(
                 items,
                 key=lambda v: (datetime.fromisoformat(v["metadata"]["available_at"]), v["metadata"].get("url") or v["metadata"]["title"]),

@@ -12,10 +12,10 @@ import pandas as pd
 from quant_bench.contracts import CandidateError, DataUnavailable, MissingCapability, Task
 from quant_bench.data.session import Session, member_rows
 from quant_bench.data.snapshot.store import LocalSnapshotStore
-from quant_bench.evaluation.allocation_controls import allocate
-from quant_bench.evaluation.factor import formula
+from quant_bench.evaluation.portfolio.controls import allocate
+from quant_bench.evaluation.factor.expressions import formula
 from quant_bench.evaluation.metrics import open_to_open_returns
-from quant_bench.evaluation.portfolio import score
+from quant_bench.evaluation.portfolio.backtest import score
 from quant_bench.evaluation.prediction import batches, score_bundle
 from quant_bench.research.protocol import instructions
 

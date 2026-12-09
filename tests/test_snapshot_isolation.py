@@ -15,7 +15,7 @@ import requests
 
 from quant_bench.harbor import session as cli
 from quant_bench.contracts import CandidateError, DataUnavailable
-from quant_bench.data.snapshot.build import build_snapshot
+from quant_bench.collect.snapshot import build_snapshot
 from quant_bench.data.snapshot import (
     LocalSnapshotSkill,
     LocalSnapshotStore,

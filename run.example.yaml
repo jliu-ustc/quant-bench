@@ -1,6 +1,16 @@
 # Paths are relative to this file. Set QUANT_BENCH_PI_MODEL to a configured provider/model.
 snapshots:
   cn: ./data/cn-wf1
+research_online: false  # Set true for a separate online experiment.
+# Optional local research databases. Uncomment the paths available on this installation.
+# Each task selects its sources with research_sources in task.yaml.
+# research:
+#   papers: ../quant-bench-data/papers/v2.0.sqlite
+#   news: ../quant-bench-data/news/v1.2.sqlite
+#   announcements: ../quant-bench-data/announcements/v1.0.sqlite
+#   reports: ../quant-bench-data/reports/v1.0.sqlite
+#   code: ../quant-bench-data/code/v1.0.sqlite
+#   financials: ../quant-bench-data/financials/v1.sqlite
 runs_dir: ./runs
 harnesses:
   pi:

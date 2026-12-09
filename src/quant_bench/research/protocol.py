@@ -2,7 +2,7 @@
 import json
 from pathlib import Path
 
-from quant_bench.data.research_material import research_guidance
+from quant_bench.data.online import research_guidance
 from quant_bench.contracts import FACTOR_VALID_DAY_PERCENT
 
 
@@ -232,7 +232,7 @@ def daily_contract(task):
         columns.append("vwap")
     exit_day = task.horizon + 1
     excluded = "two" if exit_day == 2 else str(exit_day)
-    tail = (f"The last {excluded} dates have no realized training label. Portfolio decisions still run daily "
+    tail = (f"The last {excluded} dates have no realized training label. The exchange simulator marks the portfolio daily "
             "through the final executable holding period." if task.allocation_rules or task.end_to_end_level else
             f"Each evaluation period excludes its last {excluded} decision dates.")
     parts = [task.objective, _MARKET_DATA,
@@ -243,15 +243,18 @@ def daily_contract(task):
         "Each call starts a fresh interpreter. NumPy, pandas, SciPy, scikit-learn, PyTorch, LightGBM, "
         "XGBoost, CVXPY, OSQP, Clarabel and SCS are available offline."]
     if task.prediction_level:
+        from ..contracts import PredictionRules
+        prediction_rules = task.prediction_rules or PredictionRules()
         parts += ["Use the six price/volume fields (vwap has the close price basis) and Alpha158. "
-                  "The CPU scoring process provides up to 60 trading sessions through as_of. "
+                  f"The CPU scoring process provides up to {prediction_rules.rolling_window} trading sessions through as_of. "
                   "Submit a CPU-loadable bundle <=32 MiB. Every scored group needs valid daily "
                   "RankIC on at least 90% of eligible dates. Primary score is mean daily RankIC."]
         if task.prediction_level == "easy":
             parts += ["Run /data/baseline/train.py via runpy.run_path('/data/baseline/train.py', "
                       "run_name='__main__') to create /work/model. Inspect, modify or replace it."]
         if task.prediction_level == "hard":
-            parts += ["Stable symbol split: 70% train, 10% validation-only and 20% test-only. "
+            train, validation = prediction_rules.cohort_splits
+            parts += [f"Stable symbol split: {train}% train, {validation-train}% validation-only and {100-validation}% test-only. "
                       "Predict all requested symbols. RankIC on the unseen group is primary, "
                       "and training-group performance is reported separately."]
     if task.kind == "factor":
@@ -276,7 +279,7 @@ def daily_contract(task):
                       "same input features through as_of, with symbol and ISO date, without y. "
                       f"Forecast the T+1 to T+{exit_day} open return in decimal units. Reported metrics include RankIC, "
                       f"RankICIR, MSE (bp²), RMSE (bp). Each prediction has {task.model_step_seconds} seconds."]
-        if task.diagnosis == "audit" and task.diagnosis_rules.difficulty == "hard":
+        if task.diagnosis == "audit" and task.difficulty == "hard":
             parts += scenario_contract(task.market)
         elif task.diagnosis == "audit":
             parts += [
@@ -329,14 +332,18 @@ def daily_contract(task):
             signal = "Today's available model forecasts are passed as a symbol-to-return dict." if full else (
                      "signals is None. Design your own allocation method or derive your own signals.")
             if task.allocation_rules:
-                signal = (f"signals maps every current member to its fixed full-pool {task.horizon}-session "
-                          f"{task.allocation_rules.signal_model} forecast (decimal return). Daily decisions may select any members and cash earns zero. "
-                          "The signal column in /data/train/bars.csv is out-of-sample after a first-quarter warm-up. "
-                          "constraints['market_dates'] and ['market_returns'] give dated equal-weight market returns. "
-                          "constraints['annual_volatility'] maps each member to its annualized trailing volatility "
-                          "as a decimal, or null when fewer than 20 returns are available. "
-                          "Each quarter scores annualized mean daily net return minus twice annualized sample variance; "
-                          "validation averages two separately initialized quarters and the final averages three quarters.")
+                if task.holding_list:
+                    names = task.holding_list
+                    signal = (f"Hold the first {names.count} current members in symbol order. Each target weight must "
+                              f"be at least {names.minimum_weight:.2%}. The training table marks required_holding; signals is None.")
+                elif task.ranking:
+                    signal = (f"signals contains ranks of trailing {task.ranking.lookback_sessions}-session close returns. "
+                              "Rank 1 is highest, ties share the best tied rank, and missing returns have no rank. "
+                              "Training data includes the same rank. You decide which current members to hold.")
+                else:
+                    signal = "Choose stocks and weights from the full current universe. signals is None."
+                signal += (f" Rebalance every {task.rebalance_sessions} trading sessions. Net utility is 252 times "
+                           f"(mean daily net return minus {task.allocation_rules.risk_aversion:g} times its sample variance).")
                 if task.allocation_rules.rule == "allocation-utility-v2":
                     trading = task.portfolio
                     signal += (f" Per symbol and execution open, fills are capped at {trading.max_volume_fraction:.2%}"
@@ -344,8 +351,9 @@ def daily_contract(task):
                                " Confirmed halts count as zero. Missing observations are omitted; no history means no fill."
                                f" Slippage is {trading.slippage_bps:g} basis points per side, bounded by exchange price limits."
                                " Fees apply to executed notional. Unfilled discretionary orders expire; forced exits retry.")
-                if task.allocation_rules.difficulty == "hard":
-                    signal += (" Call constraints['estimate_tracking_error'](targets) for the annualized tracking "
+                if task.allocation_rules.risk_limit_enabled:
+                    signal += (f" The tracking limit is {task.allocation_rules.tracking_limit_pp:g} percentage points and the quarterly allowance is {task.allocation_rules.quarterly_allowance:g} point-days."
+                               " Call constraints['estimate_tracking_error'](targets) for the annualized tracking "
                                "error of the stock sleeve versus the daily equal-weight universe, in percentage points "
                                "(None for all cash). Actual post-fill positions determine risk. Above-limit points "
                                "accumulate daily. Exceeding quarterly_allowance caps the quarter's utility at zero.")

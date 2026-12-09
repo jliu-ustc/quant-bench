@@ -5,9 +5,9 @@ import numpy as np
 import pandas as pd
 
 from quant_bench.contracts import CandidateError, Task
-from quant_bench.evaluation.factor import formula
+from quant_bench.evaluation.factor.expressions import formula
 from quant_bench.evaluation.metrics import open_to_open_returns
-from quant_bench.evaluation.mining import (MiningStage, aggregate, project, scenario, tail_return,
+from quant_bench.evaluation.factor.mining import (MiningStage, aggregate, project, scenario, tail_return,
                                            unit_ranks, validate_expression, rules_digest)
 from quant_bench.research.protocol import instructions
 
@@ -25,7 +25,7 @@ class MiningTest(unittest.TestCase):
         seen = set()
         for path in files:
             t = Task.load(path)
-            seen.add((t.market, t.horizon, t.mining_rules.difficulty))
+            seen.add((t.market, t.horizon, t.difficulty))
             prompt = instructions(t)
             self.assertIn(f"open(T+{1+t.horizon})", prompt)
             self.assertNotIn(str(t.test[1]), prompt)

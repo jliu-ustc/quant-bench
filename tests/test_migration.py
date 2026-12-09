@@ -8,9 +8,9 @@ import pandas as pd
 from qlib.data import D
 
 from quant_bench.contracts import Trading
-from quant_bench.evaluation.factor import formula
+from quant_bench.evaluation.factor.expressions import formula
 from quant_bench.evaluation.metrics import factor_metrics, summarize_ic_rankic
-from quant_bench.evaluation.portfolio import score
+from quant_bench.evaluation.portfolio.backtest import score
 from quant_bench.report import encoded, summarize_usage
 
 

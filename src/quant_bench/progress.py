@@ -7,7 +7,7 @@ import time
 import traceback
 
 from .contracts import FACTOR_IR_STD_ATOL
-from .diagnostics import redact, secret_values
+from .report import redact, secret_values
 from .report import RunLogExists
 
 

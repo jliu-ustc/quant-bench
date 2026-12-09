@@ -6,7 +6,7 @@ import pandas as pd
 
 from quant_bench.contracts import Task, CandidateError
 from quant_bench.data.session import Session
-from quant_bench.evaluation.forecast import cohort, evaluate, stream, rules_digest
+from quant_bench.evaluation.prediction import cohort, evaluate, stream, rules_digest
 from quant_bench.harbor import ROOT
 from quant_bench.research.protocol import instructions
 from quant_bench.walk_forward import expand
@@ -40,6 +40,20 @@ class ForecastTests(unittest.TestCase):
                 self.assertEqual(set(session.membership(stage)),
                                  {s for s in symbols if cohort(s) in {"train",stage}})
         self.assertTrue(300 < sum(cohort(s)=="train" for s in symbols) < 400)
+
+    def test_custom_partition_matches_real_training_membership(self):
+        from quant_bench.contracts import PredictionRules
+        from quant_bench.evaluation.prediction import task_cohort
+        task = Task.load(ROOT/"tasks/prediction/prediction_us_5d_hard/task.yaml")
+        task.prediction_rules = PredictionRules(cohort_seed="other", cohort_splits=(40, 60))
+        symbols = [f"S{i}" for i in range(200)]
+        store = Mock()
+        store.calendar.return_value = pd.bdate_range(*task.train)
+        store.membership_panel.side_effect = lambda u,d,market: pd.DataFrame(True,index=d,columns=symbols)
+        session = Session(task, None, lambda *a,**kw:None, snapshot_store=store)
+        trained = set(session.membership("train"))
+        self.assertEqual(trained, {s for s in symbols if task_cohort(task, s) == "train"})
+        self.assertTrue(trained.isdisjoint(s for s in symbols if task_cohort(task,s) == "test"))
 
     def test_causal_window_and_horizon(self):
         dates=pd.bdate_range("2025-01-01",periods=100,name="date")

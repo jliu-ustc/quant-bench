@@ -16,8 +16,8 @@ import pandas as pd
 import requests
 
 from quant_bench.contracts import CandidateError, DataUnavailable
-from quant_bench.data.market.akshare import data_proxy_env
-from quant_bench.data.research_material import child_env
+from quant_bench.data.online import data_proxy_env
+from quant_bench.data.online import child_env
 from quant_bench.data.snapshot.store import LocalSnapshotStore
 from .auditor import (
     IngressAuditor,
@@ -345,7 +345,7 @@ class TrainingMarket:
         self.session = session
 
     def fetch_bars(self, market, symbol, start, end, price_mode, timeout):
-        from quant_bench.data.policy import FIELDS
+        from quant_bench.data.session import FIELDS
 
         frame = self.session.partition("train").loc[symbol].loc[str(start):str(end), list(FIELDS)]
         rows = []

@@ -12,11 +12,11 @@ from quant_bench.contracts import Task, CandidateError, DataUnavailable, DataCon
 import asyncio
 from quant_bench.research.gateway.mcp_server import build_server
 from quant_bench.research.protocol import instructions
-from quant_bench.data.policy import CALENDAR
+from quant_bench.data.session import CALENDAR
 from quant_bench.data.session import Session
 from quant_bench.evaluation import evaluate
 from quant_bench.evaluation.drivers.execution import Worker
-from quant_bench.evaluation.factor import formula
+from quant_bench.evaluation.factor.expressions import formula
 from quant_bench.evaluation.metrics import rank_metrics, performance
 from quant_bench.report import Report, summarize_usage
 from quant_bench.runner import Run
@@ -82,7 +82,7 @@ class BenchmarkTests(unittest.TestCase):
         from quant_bench.harbor.matrix import task_path
         for path in (ROOT / "tasks").glob("*/*/task.yaml"):
             self.assertEqual(task_path(path.parent.name, ROOT), path)
-        self.assertEqual(len(list((ROOT / "tasks").glob("*/*/task.yaml"))), 66)
+        self.assertEqual(len(list((ROOT / "tasks").glob("*/*/task.yaml"))), 67)
 
     def test_public_price_and_submission_instructions(self):
         for kind in ("factor", "portfolio", "prediction"):
@@ -350,7 +350,7 @@ class BenchmarkTests(unittest.TestCase):
     def test_portfolio_strategy(self):
         task = sample("portfolio")
         data = Session(task, TestSkill(), lambda *a, **kw: None)
-        from quant_bench.evaluation.portfolio import score
+        from quant_bench.evaluation.portfolio.backtest import score
         metrics = score(lambda day,s,r,f: dict.fromkeys(s["weights"],.1), data.history("validation"), task.validation, task.portfolio)
         self.assertIn("mdd", metrics)
 
@@ -365,5 +365,5 @@ class BenchmarkTests(unittest.TestCase):
         with self.assertRaises(CandidateError):
             formula("Ref($close, -1)",session.partition("train"))
         with self.assertRaises(CandidateError):
-            from quant_bench.evaluation.portfolio import score
+            from quant_bench.evaluation.portfolio.backtest import score
             score(lambda day,s,r,f: dict.fromkeys(s["weights"],1),session.history("validation"),task.validation,task.portfolio)

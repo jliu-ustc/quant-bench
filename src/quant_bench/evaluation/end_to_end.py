@@ -1,5 +1,4 @@
 """Graded end-to-end research. Execution dates and realized-label dates are separate clocks."""
-import copy
 from contextvars import ContextVar
 import fcntl
 import hashlib
@@ -15,30 +14,30 @@ import time
 import numpy as np
 import pandas as pd
 
-from ..contracts import AllocationRules, CandidateError
+from ..contracts import CandidateError
 from ..report import fingerprint
 from ..research.runtime import container
-from . import allocation_controls, portfolio
+from .portfolio import backtest as portfolio, controls as allocation_controls
 from itertools import combinations
-from .factor import formula
-from .library_metrics import compare
+from .factor.expressions import formula
+from .factor.library import compare
 from .metrics import member_values, factor_metrics
-from ..data.policy import FIELDS
-from .allocation_signals import fixed_signals, signal_version
-from .factor import factor_bars
+from ..data.session import FIELDS
+from .portfolio.allocation import reference_predictions, signal_version
+from .factor.expressions import factor_bars
 from .metrics import open_to_open_returns
 from .prediction import prediction_metrics
-from .strategy import remaining, strategy_process
+from .portfolio.allocation import remaining, strategy_process
 
 
 def rules_digest(task):
     root = Path(__file__).parents[1]
     files = ("evaluation/end_to_end.py", "evaluation/__init__.py", "evaluation/prediction.py",
-             "evaluation/portfolio.py", "evaluation/strategy.py", "evaluation/market_fills.py",
-             "evaluation/allocation_controls.py", "evaluation/library_metrics.py",
+             "evaluation/portfolio/backtest.py", "evaluation/portfolio/allocation.py",
+             "evaluation/portfolio/controls.py", "evaluation/factor/library.py",
              "evaluation/drivers/history.py", "evaluation/drivers/infer.py", "evaluation/drivers/allocate.py")
     sources = {f:hashlib.sha256((root/f).read_bytes()).hexdigest() for f in files}
-    return fingerprint(dict(version=task.evaluator_version, level=task.end_to_end_level,
+    return fingerprint(dict(version=task.evaluator_version, level=task.end_to_end_level, rules=getattr(task, "end_to_end_rules", None).model_dump() if getattr(task, "end_to_end_rules", None) else None,
                             market=task.market, horizon=task.horizon, reference=signal_version(),
                             trading=task.portfolio.model_dump(),
                             library=task.feature_library.digest if task.feature_library else None,
@@ -133,6 +132,9 @@ def predictions(task, panel, bounds, features, bundle, image, deadline):
 
 
 class Utility:
+    def __init__(self, risk_aversion=2.0):
+        self.risk_aversion = risk_aversion
+
     def constraints(self, day, state, rules):
         return rules
 
@@ -141,15 +143,13 @@ class Utility:
 
     def result(self, nav, output):
         daily = np.diff(nav)/np.asarray(nav[:-1])
-        return dict(portfolio_utility=float(252*(daily.mean()-2*daily.var(ddof=1))),
+        return dict(portfolio_utility=float(252*(daily.mean()-self.risk_aversion*daily.var(ddof=1))),
                     net_return=float(nav[-1]/nav[0]-1))
 
 
 def reference(session, stage):
-    view = copy.copy(session)
-    view.task = session.task.model_copy(update={"allocation_rules":AllocationRules(
-        rule="allocation-utility-v2", difficulty="medium", signal_model="ridge")})
-    return fixed_signals(view,stage)
+    rules = getattr(session.task, "end_to_end_rules", None)
+    return reference_predictions(session, stage, model=rules.reference_signal_model if rules else "ridge")
 
 
 def replacement_score(allocator, common):
@@ -189,7 +189,7 @@ def score_submission(task, session, root, image, stage, *, component="full", out
     def ledger(signals, decide, dest=None):
         remaining(deadline)
         return portfolio.score(decide,panel,bounds,task.portfolio,session.confirmed_open_halt,
-                               signals=signals,output=dest,monitor=Utility())
+                               signals=signals,output=dest,monitor=Utility(getattr(task, "end_to_end_rules", None).risk_aversion if getattr(task, "end_to_end_rules", None) else 2.0))
     def candidate(signals,dest=None):
         with strategy_process(image,root/"portfolio",warm,deadline,task.strategy_step_seconds,
                               features=vwap) as decide:

@@ -11,9 +11,10 @@ import unittest
 from audit_acceptance import tasks, witness
 from test_diagnosis import Panel
 from quant_bench.contracts import CandidateError, Task
-from quant_bench.evaluation import audit, audit_hard, audit_medium, audit_scenarios
-from quant_bench.evaluation.audit import rates
-from quant_bench.evaluation.diagnosis import rules_digest
+from quant_bench.evaluation.diagnosis import audit, scenarios as audit_scenarios
+from quant_bench.evaluation.diagnosis.levels import HARD as audit_hard, MEDIUM as audit_medium
+from quant_bench.evaluation.diagnosis.audit import rates
+from quant_bench.evaluation.diagnosis.audit import rules_digest
 from quant_bench.harbor import ROOT
 from quant_bench.harbor.summary import audit_levels, summarize
 from quant_bench.research.protocol import instructions
@@ -40,7 +41,7 @@ class AuditLevels(unittest.TestCase):
                 self.assertEqual(len({instructions(t).replace(t.id, "id") for t in group}), 1)
                 self.assertEqual(len({rules_digest(t) for t in group}), 3)
                 for t in group:
-                    from quant_bench.harbor.tasks import public_package
+                    from quant_bench.harbor.matrix import public_package
                     package = Path(self.enterContext(tempfile.TemporaryDirectory())) / t.id
                     public_package(t, package)
                     prompt = (package / "instruction.md").read_text()
@@ -151,6 +152,24 @@ class AuditLevels(unittest.TestCase):
             stats = summarize(Path(tmp))["audit_levels"]["medium"]
             self.assertEqual(stats["perfect"], 1)
             self.assertEqual(stats["defect_score"], 100)
+
+    @unittest.skipUnless(os.environ.get("QUANT_BENCH_DOCKER_TESTS") == "1", "requires Docker")
+    def test_witness_survives_public_and_hidden_grading(self):
+        from audit_acceptance import fixture
+        for level in ("medium", "hard"):
+            task = self.select(level, "cn")
+            folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+            folder.chmod(0o755)
+            for name, body in fixture(task, self.bank).items():
+                (folder / name).write_text(body)
+            for stage in ("validation", "test"):
+                result = audit.score_audit(task, Panel(), folder, "quant-bench-research:2",
+                                           stage, time.monotonic()+600)
+                if stage == "validation":
+                    self.assertTrue(result["format_ok"])
+                else:
+                    self.assertEqual(result["reproduced"], 1)
+                    self.assertEqual(result["audit_score"], 100)
 
     @unittest.skipUnless(os.environ.get("QUANT_BENCH_DOCKER_TESTS") == "1", "requires Docker")
     def test_unrepaired_programs_fail_their_targeted_probes(self):

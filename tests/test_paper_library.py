@@ -17,8 +17,9 @@ from zipfile import ZipFile
 import yaml
 
 from quant_bench.contracts import CandidateError, Task
-from quant_bench.data.papers import arxiv, mineru
-from quant_bench.data.papers import paper_library as lib
+from quant_bench.collect import papers as arxiv
+mineru = arxiv
+from quant_bench.collect import papers as lib
 from quant_bench.data.snapshot.corpus import (
     CorpusWriter,
     LocalResearchStore,
@@ -183,9 +184,9 @@ class PaperTests(unittest.TestCase):
             z.writestr("full.md", "beta " * 100)
         entry = {"state": "done", "full_zip_url": "https://cdn.test/result"}
         with (
-            patch.object(mineru, "reserve") as reserve,
-            patch.object(mineru, "poll", return_value={"cond-mat_9705075v1": entry}) as poll,
-            patch.object(mineru, "_request", return_value=Mock(content=out.getvalue())),
+            patch.object(mineru, "mineru_reserve") as reserve,
+            patch.object(mineru, "mineru_poll", return_value={"cond-mat_9705075v1": entry}) as poll,
+            patch.object(mineru, "mineru__request", return_value=Mock(content=out.getvalue())),
         ):
             lib.collect(self.db, self.root, True, "token")
         poll.assert_called_once_with("token", "batch")
@@ -220,9 +221,9 @@ class PaperTests(unittest.TestCase):
             pass
 
         with (
-            patch.object(mineru, "poll", side_effect=poll) as polling,
-            patch.object(mineru, "reserve", side_effect=reserve),
-            patch.object(mineru, "upload", return_value=[]),
+            patch.object(mineru, "mineru_poll", side_effect=poll) as polling,
+            patch.object(mineru, "mineru_reserve", side_effect=reserve),
+            patch.object(mineru, "mineru_upload", return_value=[]),
             patch.object(lib.time, "sleep", side_effect=EndCycle),
         ):
             with self.assertRaises(EndCycle):
@@ -306,9 +307,8 @@ class PaperTests(unittest.TestCase):
     def check_tasks(self, store, key):
         with patch("requests.sessions.Session.request", side_effect=AssertionError("online request")):
             for kind in ("portfolio", "factor", "prediction"):
-                # This is a corpus access test. Price-only tasks deliberately disable search.
                 task = Task.load(ROOT / "tests/fixtures/daily" / kind / "fixture.yaml")
-                self.assertIn("arxiv", task.research_sources)
+                task = task.model_copy(update={"research_sources": ("arxiv",)})
                 materials = research_gateway(task, store)
                 docs = materials.search("arXiv:" + key + "v1", source="arxiv")["results"]
                 self.assertEqual(len(docs), 1)

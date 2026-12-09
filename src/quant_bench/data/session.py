@@ -1,10 +1,31 @@
+from datetime import datetime
+from typing import Literal, get_args
+from zoneinfo import ZoneInfo
+
+BarField = Literal["open", "high", "low", "close", "volume"]
+FIELDS = get_args(BarField)
+BARS = "stock_zh_a_hist_sina"
+TENCENT_BARS = "stock_zh_a_hist_tx"
+BAOSTOCK_HFQ = "baostock_hfq"
+HFQ_SOURCE_OVERRIDES = {"sh689009": BAOSTOCK_HFQ}
+CALENDAR = "calendar_trade_date_hist_sina"
+SHANGHAI = ZoneInfo("Asia/Shanghai")
+
+
+def research_visible(available_at, cutoff):
+    try:
+        stamp = datetime.fromisoformat(available_at)
+    except (TypeError, ValueError):
+        return False
+    return stamp.tzinfo is not None and stamp <= cutoff
+
+
 import math
 from concurrent.futures import ThreadPoolExecutor
 import pandas as pd
 from quant_bench.contracts import DataConflict, DataUnavailable, MissingCapability
 from quant_bench.report import fingerprint
-from quant_bench.trace import safe_error
-from .policy import BARS, CALENDAR, FIELDS
+from quant_bench.report import safe_error
 
 
 def member_rows(panel):
@@ -96,10 +117,10 @@ class Session:
             self.memberships[stage] = self.snapshot_store.membership_panel(
                 self.task.universe, dates, market=self.task.market)
             if self.task.prediction_level == "hard":
-                from ..evaluation.forecast import cohort
+                from ..evaluation.prediction import task_cohort
                 frame = self.memberships[stage]
                 allowed = {"train", stage}
-                self.memberships[stage] = frame.loc[:, [s for s in frame if cohort(s) in allowed]]
+                self.memberships[stage] = frame.loc[:, [s for s in frame if task_cohort(self.task, s) in allowed]]
         return self.memberships[stage]
 
     def partition(self, period, *, include_gap=False):
@@ -273,7 +294,7 @@ class Session:
             history = self.history(stage)
             features = self.task.feature_library.compute(history)
             if self.task.prediction_inputs == "mixed":
-                from .policy import FIELDS
+                from .session import FIELDS
                 if self.task.prediction_level:
                     from ..evaluation.factor import factor_bars
                     features = factor_bars(history).join(features).astype("float32")

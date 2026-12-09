@@ -10,8 +10,8 @@ import tempfile
 
 from .contracts import CandidateError, DEFAULT_FACTOR_MIN_VALID_DAYS, FactorLibraryRules, LEGACY_LIBRARY_FACTOR_VERSIONS, Task
 from .data.session import Session
-from .evaluation.factor import syntax_tree
-from .evaluation.library_metrics import (FactorStage, HIGH_SIMILARITY, MIN_GAIN,
+from .evaluation.factor.expressions import syntax_tree
+from .evaluation.factor.library import (FactorStage, HIGH_SIMILARITY, MIN_GAIN,
                                          MIN_RANK_IC, RELATIVE_GAIN, nearest)
 from .report import Report, encoded, fingerprint
 

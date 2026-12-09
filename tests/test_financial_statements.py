@@ -11,7 +11,7 @@ from unittest.mock import Mock
 
 import pandas as pd
 
-from quant_bench.data.financials.store import SCHEMA, load_cn, report
+from quant_bench.data.snapshot.financials import SCHEMA, load_cn, report
 from quant_bench.contracts import TASK_KINDS, Task
 from quant_bench.data.snapshot import LocalSnapshotStore
 from quant_bench.research.gateway import GatewayConfig, ResearchGateway
@@ -44,6 +44,10 @@ class FinancialStatementTests(unittest.TestCase):
         self.config = GatewayConfig.from_cutoff_date("2025-03-31", allowed_sources=("financial_statements",),
                          market="cn", financials_path=self.path, universe={"sh600000"}, enable_market_tools=False)
 
+    def test_authorized_financials_without_database(self):
+        with ResearchGateway(replace(self.config, financials_path=None)) as gateway:
+            self.assertNotIn("get_financial_statements", gateway.tools())
+
     def test_publication_revisions_scope_and_pages(self):
         with ResearchGateway(self.config) as gateway:
             get = gateway.get_financial_statements
@@ -71,19 +75,29 @@ class FinancialStatementTests(unittest.TestCase):
         snapshot.calendar.return_value = dates
         snapshot.membership_panel.return_value = pd.DataFrame({"sh600000": [True]}, index=dates)
         for kind in TASK_KINDS:
-            tasks = sorted((ROOT / "tasks" / kind).glob("*_cn_*/task.yaml"))
+            tasks = sorted((ROOT / "tasks" / kind).glob("*/task.yaml"))
             self.assertTrue(tasks, kind)
-            task = Task.load(tasks[0])
+            task = next((t for t in map(Task.load, tasks) if t.market == "cn"), Task.load(tasks[0]))
+            symbol = "sh600000" if task.market == "cn" else "FOX"
+            snapshot.membership_panel.return_value = pd.DataFrame({symbol: [True]}, index=dates)
             for enabled in (True, False):
                 with self.subTest(kind=task.kind, enabled=enabled):
-                    sources = ("financial_statements",) if enabled else ()
-                    configured = task.model_copy(update={"research_sources": sources})
+                    sources = ("financial_statements", "arxiv") if enabled else ()
+                    config = task.model_dump(exclude={"research_sources"})
+                    if enabled:
+                        config["research_sources"] = sources
+                    configured = Task.model_validate(config)
                     run = Run(configured, TestSkill(), self.root, snapshot_store=snapshot, financials_path=self.path)
                     try:
                         names = {t.name for t in asyncio.run(build_server(run).list_tools())}
                         self.assertEqual("get_financial_statements" in names, enabled)
+                        self.assertEqual("search_papers" in names, enabled)
+                        self.assertNotIn("search_news", names)
                         if enabled:
-                            answer = run.dispatch("get_financial_statements", {"symbol": "sh600000"}, "check")
-                            self.assertEqual(answer["items"][0]["value"], 15)
+                            answer = run.dispatch("get_financial_statements", {"symbol": symbol}, "check")
+                            if task.market == "cn":
+                                self.assertEqual(answer["items"][0]["value"], 15)
+                            else:
+                                self.assertTrue(answer["reports"])
                     finally:
                         run.close()

@@ -2,6 +2,7 @@
 version: 2
 id: diagnosis_cn_632
 kind: diagnosis
+difficulty: hard
 market: cn
 objective: Review this point-in-time financial ranking and execution strategy. For
   each symbol select the latest report period available by this close and the last
@@ -9,6 +10,15 @@ objective: Review this point-in-time financial ranking and execution strategy. F
   each of the two highest scores (ties by ascending symbol), capped at max_weight
   and zero elsewhere. Rebalance from the actual marked portfolio under the gross turnover
   limit. No residual order carries over. The supplied event feed is synthetic.
+research_sources:
+- arxiv
+- openreview
+- github
+- akshare_news
+- akshare_reports
+- cninfo_announcements
+- alternative_news_cctv
+- financial_statements
 universe: csi300+csi500
 train:
 - 2024-10-01
@@ -36,5 +46,3 @@ portfolio:
   max_turnover: 0.4
   buy_fee: 0.0005
   sell_fee: 0.0015
-diagnosis: audit
-verifier: audit

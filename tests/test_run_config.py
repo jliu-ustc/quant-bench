@@ -13,7 +13,7 @@ import yaml
 
 from quant_bench import cli
 from quant_bench.run_config import ConfigError, configure, prepare_pi_profile
-from quant_bench.agent.adapters import ADAPTERS
+from quant_bench.agent.runtime import ADAPTERS
 from test_benchmark import ROOT
 
 

@@ -8,7 +8,7 @@ import pandas as pd
 from quant_bench.contracts import Task, CandidateError
 from quant_bench.evaluation.end_to_end import Utility, decision_stream, replacement_score
 from quant_bench.evaluation.metrics import open_to_open_returns
-from quant_bench.evaluation.portfolio import score
+from quant_bench.evaluation.portfolio.backtest import score
 from quant_bench.walk_forward import expand
 
 

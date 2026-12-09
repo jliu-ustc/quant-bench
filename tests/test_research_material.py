@@ -11,8 +11,8 @@ from unittest.mock import MagicMock, Mock, patch
 
 from pydantic import ValidationError
 from quant_bench.contracts import CandidateError, Task
-from quant_bench.data import research_sources as sources
-from quant_bench.data.research_material import research_guidance, retrieve
+from quant_bench.data.online_sources import research_sources as sources
+from quant_bench.data.online import research_guidance, retrieve
 from quant_bench.runner import Run
 from test_benchmark import TestSkill, sample
 
@@ -104,8 +104,8 @@ class ResearchTests(unittest.TestCase):
 
     def test_openreview_login_is_explicit_and_scoped(self):
         import openreview
-        from quant_bench.data.papers.search_papers_by_openreview import _openreview_clients, OpenReviewAuthError
-        from quant_bench.data.research_material import child_env
+        from quant_bench.data.online_sources.search_papers_by_openreview import _openreview_clients, OpenReviewAuthError
+        from quant_bench.data.online import child_env
         user, secret = "test-user", "test-secret"
         for env, outcome in [({}, "anonymous"), ({"OPENREVIEW_USER": user}, "auth_unavailable"),
                              ({"OPENREVIEW_USERNAME": user, "OPENREVIEW_PASS": secret}, "login"),
@@ -146,7 +146,7 @@ class ResearchTests(unittest.TestCase):
         v2,v1=Mock(),Mock();v2.search_notes.return_value=[SimpleNamespace(**dict(row,**v)) for v in variants]
         v1.search_notes.return_value=[]
         v2.get_note.return_value=SimpleNamespace(**row)
-        with patch("quant_bench.data.papers.search_papers_by_openreview._openreview_clients", return_value=(v2,v1)):
+        with patch("quant_bench.data.online_sources.search_papers_by_openreview._openreview_clients", return_value=(v2,v1)):
             docs,status=sources.collect("openreview","PCA",CUTOFF)
             self.assertEqual(status,"ok"); self.assertEqual(len(docs),1)
             self.assertEqual((docs[0]["abstract"],docs[0]["authors"]),("Public text",[]))
@@ -197,18 +197,19 @@ class ResearchTests(unittest.TestCase):
             self.assertNotIn("citation_count", docs[0])
             self.assertEqual(sources.collect("semantic_scholar", "secret", CUTOFF)[0], [])
 
-    @patch("quant_bench.data.research_sources.requests.get")
+    @patch("quant_bench.data.online_sources.research_sources.requests.get")
     @patch.object(sources, "fetch")
     def test_github_uses_archived_public_sha(self, fetch, http):
         snapshot, commit = "1" * 40, "2" * 40
         origin = "https://github.com/owner/repo"
         visit = dict(origin=origin, date=AT, status="full", snapshot=snapshot)
         future = dict(visit, date="2023-12-02T00:00:00Z", snapshot="3" * 40)
-        fetch.side_effect = [
+        replies = [
             Mock(**{"json.return_value": [future, visit]}),
             Mock(**{"json.return_value": {"branches": {"HEAD": {"target_type":"alias","target":"refs/heads/main"}}}}),
             Mock(**{"json.return_value": {"branches": {"refs/heads/main": {"target_type":"revision","target":commit}}}}),
         ]
+        fetch.side_effect = replies
         response = MagicMock(status_code=200)
         response.__enter__.return_value = response
         response.iter_content.return_value = [b"historical code"]
@@ -217,9 +218,25 @@ class ResearchTests(unittest.TestCase):
         self.assertEqual((doc["abstract"], doc["version"], doc["evidence"]), ("historical code", commit, snapshot))
         self.assertIn(snapshot, fetch.call_args_list[1].args[0])
         self.assertEqual(http.call_args.args[0], f"https://raw.githubusercontent.com/owner/repo/{commit}/file.py")
+        fetch.side_effect = replies
+        other, = sources.github_record("owner/repo other.py", CUTOFF)
+        from quant_bench.data.snapshot.corpus import CorpusWriter, LocalResearchStore
+        from contextlib import closing
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as folder:
+            db = Path(folder)/"code.sqlite"
+            with CorpusWriter(db) as writer:
+                for entry in (doc, other):
+                    writer.upsert_document(**entry)
+                self.assertEqual(writer.finalize()["github"], 2)
+            with closing(LocalResearchStore(db)) as store:
+                for file in ("file.py", "other.py"):
+                    rows, status = store.search_source("github", f"owner/repo {file}", CUTOFF)
+                    self.assertEqual((status,rows[0]["title"]), ("ok",f"owner/repo/{file}"))
         fetch.side_effect = [Mock(**{"json.return_value": [future]})]
         self.assertEqual(sources.github_record("owner/repo file.py", CUTOFF), [])
-        self.assertEqual(http.call_count, 1)
+        self.assertEqual(http.call_count, 2)
 
     @patch("subprocess.run", return_value=Mock(stdout='[[], "ok"]'))
     def test_research_proxy_is_local_and_preserves_worker_env(self, worker):

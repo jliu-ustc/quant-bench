@@ -10,15 +10,19 @@ from tempfile import mkdtemp
 import yaml
 
 from . import adapter_environment, load_json, store_json
-from ..agent.adapters import ADAPTERS
-from ..contracts import Task
+from ..agent.runtime import ADAPTERS
+from ..contracts import DataConflict, Task
 from ..data.snapshot import LocalSnapshotStore
+from ..evaluation.diagnosis import validate_fraction
+from ..research.protocol import instructions
+from ..research.gpu import eligible
+
+HERE = Path(__file__).resolve().parent
 from ..grading import evaluator_digest
 from ..research.runtime import bundle_digest
-from ..resources import resource_root
-from ..run_config import binary, config_path, section, select_profile, setting, task_snapshot, read_config
+from ..run_config import resource_root
+from ..run_config import freeze_research, binary, config_path, section, select_profile, setting, task_snapshot, read_config
 from ..walk_forward import expand
-from .tasks import public_package
 
 BUDGET_FIELDS = ("max_trials", "max_python_calls", "python_call_timeout_seconds", "timeout_seconds")
 
@@ -32,7 +36,9 @@ def sequence(value, label):
 def freeze(task, folder):
     folder.mkdir(parents=True)
     config = task.model_dump(mode="json", exclude_none=True)
-    config["verifier"] = "audit" if task.diagnosis == "audit" else task.evaluator_version
+    for key in ("mining_rules", "allocation_rules"):
+        if key in config:
+            config[key].pop("rule")
     if task.factor_library_path:
         shutil.copyfile(task.factor_library_path, folder / "library.json")
         config["factor_library_path"] = "library.json"
@@ -72,6 +78,21 @@ def apply_budget(task, overrides):
     return Task.model_validate(task.model_dump() | overrides)
 
 
+def market_identity(store):
+    cutoff = store.max_cutoff_date
+    return {"sha256": store.snapshot_sha256, "cutoff_date": cutoff.isoformat() if cutoff else None}
+
+
+def check_frozen_market(store, snapshot):
+    if "cutoff_date" not in snapshot:
+        raise DataConflict("experiment has no frozen market cutoff; cannot verify historical inputs")
+    current = market_identity(store)
+    if current["sha256"] != snapshot["sha256"]:
+        raise DataConflict("frozen market snapshot changed")
+    if current["cutoff_date"] != snapshot["cutoff_date"]:
+        raise DataConflict(f"frozen market cutoff changed: expected {snapshot['cutoff_date']}, got {current['cutoff_date']}")
+
+
 def prepare(config_pathname, experiment):
     cfg = read_config(config_pathname)
     concurrency = cfg.get("concurrency", 1)
@@ -81,7 +102,8 @@ def prepare(config_pathname, experiment):
     groups = cfg.get("matrix")
     if not isinstance(groups, list) or not groups:
         raise ValueError("matrix must contain at least one group")
-    record = {"tasks": {}, "snapshots": {}, "groups": {}, "methods": {}, "concurrency": concurrency}
+    sources = set()
+    record = { "tasks": {}, "snapshots": {}, "groups": {}, "methods": {}, "concurrency": concurrency}
     gpu = cfg.get("gpu") or {}
     if gpu.get("enabled"):
         from ..research.gpu import configure
@@ -111,6 +133,7 @@ def prepare(config_pathname, experiment):
         for item in sequence(group["tasks"], "tasks"):
             source = task_path(item, directory)
             task = Task.load(source)
+            sources.update(task.research_sources)
             folds = expand(task)
             windows = sequence(group.get("windows", list(range(1, len(folds)+1))), "windows")
             for number in windows:
@@ -126,11 +149,10 @@ def prepare(config_pathname, experiment):
                 key = str(snapshot.resolve()) + ":" + ",".join(fold.snapshot_indices or ())
                 if key not in record["snapshots"]:
                     with LocalSnapshotStore(snapshot, indices=fold.snapshot_indices) as store:
-                        record["snapshots"][key] = dict(path=str(snapshot.resolve()), sha256=store.snapshot_sha256)
+                        record["snapshots"][key] = dict(path=str(snapshot.resolve()), **market_identity(store))
                 if fold.id not in record["tasks"]:
                     folder = experiment / "tasks" / fold.id
                     if fold.diagnosis == "fraction":
-                        from .preflight import check_fraction
                         check_fraction(fold, snapshot)
                     freeze(fold, folder)
                     record["tasks"][fold.id] = dict(sha256=bundle_digest(folder), rules=evaluator_digest(fold), snapshot=key)
@@ -143,6 +165,7 @@ def prepare(config_pathname, experiment):
         jobs.append(dict(job_name=name, jobs_dir=str(experiment), tasks=entries, agents=agents, n_attempts=repeats,
                          n_concurrent_trials=cfg.get("concurrency", 1), environment={"type":"docker","force_build":False},
                          verifier={"import_path":"quant_bench.harbor.verifier:QuantBenchVerifier"}))
+    record["research"] = freeze_research(cfg, directory, sources, digest_cache=experiment.parent / ".research-digests.json")
     store_json(experiment / "experiment.json", record)
     return jobs
 
@@ -171,7 +194,7 @@ def launch(config):
 def inputs(trial):
     experiment = trial.parent.parent
     record = load_json(experiment / "experiment.json")
-    group = record["groups"][trial.parent.name]
+    group = dict(record["groups"][trial.parent.name], research=record.get("research"))
     task_id = Path(load_json(trial / "config.json")["task"]["path"]).name
     if task_id not in group["tasks"]:
         raise ValueError("trial is outside its configured matrix group")
@@ -183,3 +206,34 @@ def inputs(trial):
     if evaluator_digest(task) != identity["rules"]:
         raise ValueError("fixed scoring rules have changed")
     return task,record["snapshots"][identity["snapshot"]],group
+
+
+# === Preflight & public Harbor package helpers ===
+def check_fraction(task, snapshot):
+    with LocalSnapshotStore(snapshot, indices=task.snapshot_indices) as store:
+        validate_fraction(task, store)
+
+
+def public_package(task, folder, *, skill_file=None, image=None):
+    env = folder / "environment"
+    tests = folder / "tests"
+    for d in (env, tests):
+        d.mkdir(exist_ok=True, parents=True)
+    (folder / "instruction.md").write_text(instructions(task, skill_file=skill_file), encoding="utf-8")
+    (folder / "task.toml").write_text(f'''schema_version = "1.4"
+[task]
+name = "quantbench/{task.id}"
+version = "1.0.0"
+[metadata]
+[agent]
+timeout_sec = {task.timeout_seconds + 120 + (1800 if eligible(task) else 0)}
+[environment]
+docker_image = {json.dumps(image or f"quant-bench-research:{task.version}")}
+[verifier]
+timeout_sec = {task.grading_seconds + 120 if task.version == 2 else 1850}
+    ''')
+    (env / "docker-compose.yaml").write_text(
+        "services:\n  main:\n    pull_policy: never\n    user: '0:0'\n    network_mode: none\n"
+    )
+    (tests / "test.sh").write_bytes((HERE / "test.sh").read_bytes())
+    (tests / "test.sh").chmod(0o755)

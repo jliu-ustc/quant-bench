@@ -18,5 +18,5 @@ where = ["src"]
 "quant_bench.research" = ["images/*/Dockerfile", "images/*/requirements.txt"]
 "quant_bench.harbor" = ["test.sh"]
 
-"quant_bench.data.market" = ["index_changes.json", "sp500.csv", "us_security_events.csv", "us_trading_stops.csv"]
-"quant_bench.data.papers" = ["LICENSE"]
+"quant_bench.data.online_sources" = ["LICENSE"]
+"quant_bench.collect" = ["assets/*.json", "assets/*.csv"]

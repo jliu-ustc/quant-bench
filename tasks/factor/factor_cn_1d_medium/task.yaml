@@ -3,6 +3,7 @@ version: 2
 id: factor_cn_1d_medium
 market: cn
 kind: factor
+difficulty: medium
 objective: Discover predictive rank information beyond the fixed reference library.
 universe: csi300+csi500
 train:
@@ -18,15 +19,21 @@ signal_time: after_close_Asia/Shanghai
 horizon: 1
 adjustment:
   research: hfq
-research_sources: []
+research_sources:
+- arxiv
+- openreview
+- github
+- akshare_news
+- akshare_reports
+- cninfo_announcements
+- alternative_news_cctv
+- financial_statements
 max_trials: 5
 max_python_calls: 30
 timeout_seconds: 8000
 python_call_timeout_seconds: 300
 mining_rules:
-  rule: rank-mining-v2
   min_residual_variance_ratio: 0.05
-  difficulty: medium
   windows:
   - - 2025-07-01
     - 2025-09-30
@@ -35,4 +42,3 @@ mining_rules:
   - - 2026-01-01
     - 2026-03-31
 factor_library_path: "../../../factor-library/research/seed_5488f5244c3442f65b01e871ae11361c12fa3c85f129f94a2eea02e8f24ca28a.json"
-verifier: rank-mining-v2

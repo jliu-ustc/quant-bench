@@ -9,8 +9,8 @@ import pandas as pd
 import pyarrow as pa
 
 from quant_bench.contracts import DataConflict, DataUnavailable
-from quant_bench.data.snapshot.build import build_snapshot, update_snapshot
-from quant_bench.data.market.cn import a_share_limit_ratio, collect_snapshot
+from quant_bench.collect.snapshot import build_snapshot, update_snapshot
+from quant_bench.collect.market_cn import a_share_limit_ratio, collect_snapshot
 from quant_bench.data.snapshot import LocalSnapshotSkill, LocalSnapshotStore, verify_snapshot
 from quant_bench.data.snapshot.schema import MARKET_DAILY_SCHEMA, atomic_write_parquet
 
@@ -178,7 +178,7 @@ class SnapshotStoreTests(unittest.TestCase):
         from quant_bench.data.snapshot.schema import (
             VWAP_FILE, VWAP_SCHEMA, atomic_write_json, compute_snapshot_sha256,
         )
-        from quant_bench.evaluation.alpha158 import vwap
+        from quant_bench.evaluation.factor.expressions import vwap
 
         with LocalSnapshotStore(self.snap_dir) as store:
             manifest = store.manifest

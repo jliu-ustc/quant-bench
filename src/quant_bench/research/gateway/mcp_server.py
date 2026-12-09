@@ -27,7 +27,7 @@ def build_gateway_instructions(config: GatewayConfig) -> str:
         "All research and market requests are strictly audited for Point-in-Time (PIT) compliance.",
         "Only data verifiably available before the decision day is visible; future or forbidden requests are rejected.",
     ]
-    if "financial_statements" in config.allowed_sources:
+    if config.financials_path and "financial_statements" in config.allowed_sources:
         lines.append("Use get_financial_statements for local as-filed financial statements.")
     if set(config.allowed_sources) - {"financial_statements"}:
         lines.append("Use the enabled search tools, then read_document with the returned result_id. "

@@ -1,6 +1,7 @@
 version: 2
 id: diagnosis_us_643
-kind: diagnosis
+kind: strategy_improvement
+difficulty: medium
 market: us
 objective: Optimize rebalancing timing and intensity toward fixed equal weights, maximizing the median
   improvement in net Sharpe over the always-rebalance reference.
@@ -51,7 +52,6 @@ portfolio:
   max_turnover: 0.4
   buy_fee: 0.0005
   sell_fee: 0.0015
-diagnosis: fraction
 baseline: |
   def rebalance_fraction(as_of_date, history, portfolio, target_weights, constraints):
       return 1.0
@@ -67,4 +67,3 @@ diagnosis_rules:
   - - '2026-01-01'
     - '2026-03-31'
 
-verifier: diagnosis-fraction-1

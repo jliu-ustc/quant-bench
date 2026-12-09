@@ -1,7 +1,7 @@
 """Train a ridge model on matured returns for a fixed set of factor expressions."""
 import numpy as np
 import pandas as pd
-from quant_bench.evaluation.factor import formula
+from quant_bench.evaluation.factor.expressions import formula
 from quant_bench.evaluation.metrics import member_values, open_to_open_returns
 
 

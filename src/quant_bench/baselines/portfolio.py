@@ -1,6 +1,6 @@
 """Build a self-contained strategy for the portfolio task submission interface."""
 from pathlib import Path
-from ..evaluation import allocation_controls
+from ..evaluation.portfolio import controls as allocation_controls
 
 METHODS = ("cash", "equal", "rank", "retain", "risk")
 

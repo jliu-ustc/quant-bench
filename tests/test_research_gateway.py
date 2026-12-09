@@ -130,6 +130,25 @@ class TestResearchGateway(unittest.TestCase):
         reject_events = [e for e in self._read_audit_events() if e["event"] == "audit_reject"]
         self.assertGreaterEqual(len(reject_events), 10)
 
+    def test_multi_source_news_checks_stock_before_any_lookup(self):
+        adapter = FakeUpstreamAdapter()
+        cfg = self._make_config(allowed_sources=("akshare_reports", "cninfo_announcements",
+                                                 "akshare_news", "alternative_news_cctv"))
+        for mode in ("offline_only", "read_write"):
+            from dataclasses import replace
+            with ResearchGateway(replace(cfg, cache_mode=mode), adapter=adapter) as gateway:
+                for source in ("all", "akshare_news", "cninfo_announcements", "akshare_reports"):
+                    with self.assertRaises(AuditRejection) as rejected:
+                        gateway.search_news("sh601318", source=source)
+                    self.assertEqual(rejected.exception.code, "REJECT_SYMBOL_OUT_OF_UNIVERSE")
+                self.assertEqual(adapter.search_calls, [])
+                result = gateway.search_news("sh600519", source="all")
+                self.assertEqual(set(result["sources"]), {"akshare_reports", "cninfo_announcements", "akshare_news"})
+                if mode == "offline_only":
+                    self.assertEqual(adapter.search_calls, [])
+                else:
+                    self.assertEqual(len(adapter.search_calls), 3)
+
     def test_us_market_timezone_cutoff(self):
         cfg = self._make_config(market="us", cutoff_date="2024-06-30", universe=None)
         adapter = FakeUpstreamAdapter()

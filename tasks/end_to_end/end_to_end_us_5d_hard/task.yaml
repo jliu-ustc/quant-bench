@@ -2,6 +2,7 @@
 version: 2
 id: end_to_end_us_5d_hard
 kind: end_to_end
+difficulty: hard
 market: us
 objective: Research private factors, forecast individual stock returns and allocate
   capital to maximize after-cost mean-variance utility.
@@ -19,8 +20,15 @@ signal_time: after_close_America/New_York
 horizon: 5
 adjustment:
   research: hfq
-research_sources: []
-end_to_end_level: hard
+research_sources:
+- arxiv
+- openreview
+- github
+- akshare_news
+- akshare_reports
+- cninfo_announcements
+- alternative_news_cctv
+- financial_statements
 portfolio:
   price_limits: ignore
   initial_cash: 1000000
@@ -31,4 +39,6 @@ portfolio:
   slippage_bps: 5
   volume_lookback: 20
   max_volume_fraction: 0.025
-verifier: end-to-end-utility-v1
+end_to_end_rules:
+  risk_aversion: 2.0
+  reference_signal_model: ridge

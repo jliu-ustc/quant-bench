@@ -12,7 +12,7 @@ from pathlib import Path
 
 from harbor.agents.base import BaseAgent
 
-from ..agent.supervision import wait_for_agent
+from ..agent.runtime import wait_for_agent
 from . import load_json, package_id, store_json
 
 

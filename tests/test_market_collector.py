@@ -9,11 +9,11 @@ from unittest.mock import Mock, patch
 import pandas as pd
 import pyarrow.parquet as pq
 
-from quant_bench.data.market import cn
+from quant_bench.collect import market_cn as cn
 
 from quant_bench.contracts import DataUnavailable
-from quant_bench.data.snapshot.build import build_snapshot
-from quant_bench.data.market.cn import collect_snapshot
+from quant_bench.collect.snapshot import build_snapshot
+from quant_bench.collect.market_cn import collect_snapshot
 from quant_bench.data.snapshot import LocalSnapshotStore
 from test_snapshot_store import SyntheticBaoStockClient
 
@@ -98,7 +98,7 @@ class MarketCollectorTests(unittest.TestCase):
 
     def test_empty_status_row_on_delisting_date(self):
         from unittest.mock import patch
-        from quant_bench.data.market import cn
+        from quant_bench.collect import market_cn as cn
 
         client = SyntheticBaoStockClient()
         original = cn.fetch_raw_bars

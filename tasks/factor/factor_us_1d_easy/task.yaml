@@ -3,6 +3,7 @@ version: 2
 id: factor_us_1d_easy
 market: us
 kind: factor
+difficulty: easy
 objective: Discover a predictive price-volume signal.
 universe: sp500
 train:
@@ -18,14 +19,20 @@ signal_time: after_close_America/New_York
 horizon: 1
 adjustment:
   research: hfq
-research_sources: []
+research_sources:
+- arxiv
+- openreview
+- github
+- akshare_news
+- akshare_reports
+- cninfo_announcements
+- alternative_news_cctv
+- financial_statements
 max_trials: 5
 max_python_calls: 30
 timeout_seconds: 8000
 python_call_timeout_seconds: 300
 mining_rules:
-  rule: rank-mining-v1
-  difficulty: easy
   windows:
   - - 2025-07-01
     - 2025-09-30
@@ -33,4 +40,3 @@ mining_rules:
     - 2025-12-31
   - - 2026-01-01
     - 2026-03-31
-verifier: rank-mining-v1

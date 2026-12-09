@@ -34,7 +34,6 @@ class FactorLibraryRules(Strict):
 
 
 class _MiningSettings(Strict):
-    difficulty: Literal["easy", "medium", "hard"]
     windows: tuple[tuple[date, date], ...]
     group_by: Literal["index", "volatility"] | None = None
     penalty: float = Field(default=0.5, ge=0, le=2)
@@ -48,7 +47,6 @@ class MiningRules(_MiningSettings):
 
 class MiningRulesV2(_MiningSettings):
     rule: Literal["rank-mining-v2"]
-    difficulty: Literal["medium", "hard"]
     min_residual_variance_ratio: float = Field(strict=True, gt=0, le=1)
 
 
@@ -72,7 +70,7 @@ class PriceAdjustment(Strict):
     execution: Literal["none", "hfq"] | None = None
 
 
-TASK_KINDS = ("factor", "prediction", "portfolio", "diagnosis", "end_to_end")
+TASK_KINDS = ("factor", "prediction", "portfolio", "diagnosis", "strategy_improvement", "end_to_end")
 
 
 class AuditRules(Strict):
@@ -96,25 +94,62 @@ class FractionRules(Strict):
     windows: tuple[tuple[date, date], ...]
 
 
+class PredictionRules(Strict):
+    cohort_seed: str = "quant-bench-stock-transfer-1207"
+    cohort_splits: tuple[int, int] = (70, 80)
+    rolling_window: int = Field(default=60, gt=0)
+
+    @model_validator(mode="after")
+    def check_splits(self):
+        a, b = self.cohort_splits
+        if not (0 < a < b < 100):
+            raise ValueError("cohort_splits must satisfy 0 < train_end < val_end < 100")
+        return self
+
+
+class EndToEndRules(Strict):
+    risk_aversion: float = Field(default=2.0, ge=0)
+    reference_signal_model: Literal["ridge", "lightgbm"] = "ridge"
+
+
 class AllocationRules(Strict):
     rule: Literal["allocation-utility-v1", "allocation-utility-v2"]
-    difficulty: Literal["easy", "medium", "hard"]
-    signal_model: Literal["ridge", "lightgbm"] = "ridge"
+    risk_aversion: float = Field(default=2.0, ge=0)
+    enforce_risk_limit: bool = False
     tracking_limit_pp: float | None = Field(default=None, gt=0)
     quarterly_allowance: float | None = Field(default=None, ge=0)
 
+    @property
+    def risk_limit_enabled(self) -> bool:
+        return self.enforce_risk_limit
+
     @model_validator(mode="after")
     def check_risk_limits(self):
-        required = self.difficulty == "hard"
+        required = self.risk_limit_enabled
         if any((v is not None) != required for v in (self.tracking_limit_pp, self.quarterly_allowance)):
             raise ValueError("both risk limits are required exclusively on hard allocation tasks")
         return self
 
 
+class MembershipList(Strict):
+    method: Literal["symbol_order"]
+    count: int = Field(gt=0)
+    minimum_weight: float = Field(gt=0, le=1)
+
+
+class Ranking(Strict):
+    method: Literal["momentum"]
+    lookback_sessions: int = Field(gt=0)
+    benchmark_count: int = Field(gt=0)
+
+
 class Task(Strict):
+    difficulty: Literal["easy", "medium", "hard"] | None = None
+    holding_list: MembershipList | None = None
+    ranking: Ranking | None = None
+    rebalance_sessions: int = Field(default=1, gt=0)
     version: Literal[1, 2]
     market: Literal["cn", "us"] = "cn"
-    diagnosis: Literal["audit", "fraction"] | None = None
     diagnosis_rules: AuditRules | FractionRules | None = None
     baseline_features: str | None = None
     diagnosis_trials: tuple[Literal["factor", "prediction", "portfolio"], ...] | None = None
@@ -124,9 +159,9 @@ class Task(Strict):
     strategy_step_seconds: int = Field(default=15, gt=0)
     grading_seconds: int = Field(default=600, gt=0)
     id: str
-    kind: Literal["factor", "prediction", "portfolio", "diagnosis", "end_to_end"]
-    prediction_level: Literal["easy", "medium", "hard"] | None = None
-    end_to_end_level: Literal["easy", "medium", "hard"] | None = None
+    kind: Literal["factor", "prediction", "portfolio", "diagnosis", "strategy_improvement", "end_to_end"]
+    prediction_rules: PredictionRules | None = None
+    end_to_end_rules: EndToEndRules | None = None
     allocation_rules: AllocationRules | None = None
     prediction_inputs: Literal["bars", "alpha158", "mixed"] = "bars"
     factor_library_path: Path | None = None
@@ -161,15 +196,25 @@ class Task(Strict):
             return values
         data = values.copy()
         full = data.get("kind") == "end_to_end"
-        diagnosis = data.get("diagnosis")
-        data.setdefault("timeout_seconds", 10000 if full else 5000 if diagnosis == "audit" else 8000)
+        audit = data.get("kind") == "diagnosis"
+        data.setdefault("timeout_seconds", 10000 if full else 5000 if audit else 8000)
         data.setdefault("python_call_timeout_seconds", 300)
         data.setdefault("grading_seconds", 1200 if full else 600)
         data.setdefault("max_trials", 10 if full else 5)
         data.setdefault("max_python_calls", 60 if full else 30)
-        data.setdefault("research_sources", ["arxiv", "openreview", "github", "akshare_news",
-                                           "akshare_reports", "cninfo_announcements", "alternative_news_cctv"])
         return data
+
+    @property
+    def diagnosis(self):
+        return {"diagnosis": "audit", "strategy_improvement": "fraction"}.get(self.kind)
+
+    @property
+    def prediction_level(self):
+        return self.difficulty if self.kind == "prediction" else None
+
+    @property
+    def end_to_end_level(self):
+        return self.difficulty if self.kind == "end_to_end" else None
 
     @property
     def timezone(self):
@@ -193,7 +238,7 @@ class Task(Strict):
             return "portfolio_utility"
         if self.mining_rules:
             return {"easy": "rank_ic", "medium": "incremental_ic",
-                    "hard": "robust_incremental_ic"}[self.mining_rules.difficulty]
+                    "hard": "robust_incremental_ic"}[self.difficulty]
         if self.diagnosis == "audit":
             return "audit_score"
         if self.diagnosis == "fraction":
@@ -249,9 +294,12 @@ class Task(Strict):
             private.add("max_python_calls")
         if self.version == 1:
             private.update({"market", "diagnosis", "baseline", "public_log", "model_step_seconds", "strategy_step_seconds", "grading_seconds"})
+        private.update({"diagnosis", "prediction_level", "end_to_end_level"})
         public = self.model_dump(mode="json", exclude=private)
+        if self.allocation_rules:
+            public["allocation_rules"].pop("rule", None)
         if self.mining_rules:
-            public["mining_rules"] = self.mining_rules.model_dump(mode="json", exclude={"windows"})
+            public["mining_rules"] = self.mining_rules.model_dump(mode="json", exclude={"windows", "rule"})
         if self.version == 2:
             public["primary_metric"] = self.primary_metric
         elif self.kind == "prediction":
@@ -269,7 +317,7 @@ class Task(Strict):
         if self.kind not in ("prediction", "end_to_end", "diagnosis"):
             return None
         if self._feature_library is None and self.prediction_inputs == "alpha158":
-            from .evaluation.feature_library import FeatureLibrary
+            from .evaluation.factor.library import FeatureLibrary
             self._feature_library = FeatureLibrary.load(None, self.train[1])
         return self._feature_library
 
@@ -286,6 +334,15 @@ class Task(Strict):
     @model_validator(mode="after")
     def consistent(self):
         rules = self.mining_rules
+        if self.difficulty and self.kind == "portfolio":
+            if bool(self.holding_list) != (self.difficulty == "easy") or bool(self.ranking) != (self.difficulty == "medium"):
+                raise ValueError(f"{self.id}: easy requires holding_list, medium requires ranking, hard requires neither")
+            if self.holding_list:
+                names = self.holding_list
+                if names.minimum_weight > self.portfolio.max_weight or names.count * names.minimum_weight > min(1, self.portfolio.max_turnover):
+                    raise ValueError(f"{self.id}: minimum holdings infeasible at initial allocation")
+        elif self.ranking or self.holding_list:
+            raise ValueError("ranking and holding_list require a portfolio task")
         volume_limited = bool(self.end_to_end_level or (self.allocation_rules and self.allocation_rules.rule == "allocation-utility-v2"))
         if volume_limited != isinstance(self.portfolio, VolumeLimitedTrading):
             raise ValueError("allocation-utility-v2 requires explicit slippage and volume limits")
@@ -293,21 +350,21 @@ class Task(Strict):
             raise ValueError("python_call_timeout_seconds requires run_python")
         if self.walk_forward_fold:
             from .walk_forward import windows as fold_windows
-            if (self.version != 2 or self.kind == "diagnosis" or self.admission
+            if (self.version != 2 or self.diagnosis or self.admission
                     or not self.id.endswith(f"_wf{self.walk_forward_fold}")
                     or any(getattr(self, k) != v for k, v in fold_windows(self.test[0]).items())):
                 raise ValueError("invalid walk-forward contract")
         if self.prediction_level and (self.kind != "prediction" or self.version != 2 or
                 not self.dynamic_universe or self.prediction_inputs != "mixed" or
-                not self.factor_library_path or set(self.research_sources) - {"financial_statements"} or self.admission):
-            raise ValueError("graded prediction requires a closed mixed v2 dynamic task")
+                not self.factor_library_path or self.admission):
+            raise ValueError("graded prediction requires a mixed v2 dynamic task")
         if self.allocation_rules and (self.kind != "portfolio" or self.version != 2 or
-                not self.dynamic_universe or self.admission or set(self.research_sources) - {"financial_statements"}):
-            raise ValueError("graded allocation requires a closed v2 dynamic portfolio task")
+                not self.dynamic_universe or self.admission):
+            raise ValueError("graded allocation requires a v2 dynamic portfolio task")
         if self.end_to_end_level:
             mixed = self.end_to_end_level != "hard"
             if (self.kind != "end_to_end" or self.version != 2 or not self.dynamic_universe
-                    or self.research_sources or self.admission or bool(self.factor_library_path) != mixed
+                    or self.admission or bool(self.factor_library_path) != mixed
                     or self.prediction_inputs != ("mixed" if mixed else "bars")):
                 raise ValueError("invalid graded end-to-end input contract")
         if self.horizon != 1 and not (rules or self.prediction_level or self.allocation_rules or self.end_to_end_level):
@@ -315,9 +372,11 @@ class Task(Strict):
         if rules:
             if self.kind != "factor" or self.version != 2 or self.admission or not self.dynamic_universe:
                 raise ValueError("mining requires a dynamic v2 factor task without admission")
-            if bool(self.factor_library_path) != (rules.difficulty != "easy"):
+            if isinstance(rules, MiningRulesV2) and self.difficulty not in ("medium", "hard"):
+                raise ValueError("residual variance requires medium or hard mining")
+            if bool(self.factor_library_path) != (self.difficulty != "easy"):
                 raise ValueError("only medium and hard require a reference snapshot")
-            if (rules.group_by is not None) != (rules.difficulty == "hard"):
+            if (rules.group_by is not None) != (self.difficulty == "hard"):
                 raise ValueError("only hard requires group_by")
             if rules.group_by == "index" and len(self.universe.split("+")) != 2:
                 raise ValueError("index grouping requires exactly two indices")
@@ -334,11 +393,13 @@ class Task(Strict):
             raise ValueError("signal time and market disagree")
         if self.version == 2 and (not self.max_python_calls or self.research_price != "hfq"):
             raise ValueError("version 2 requires a Python budget and hfq prices")
-        if self.kind != "diagnosis" and (self.diagnosis_rules is not None or self.baseline_features is not None):
+        if self.kind not in ("diagnosis", "strategy_improvement") and (self.diagnosis_rules is not None or self.baseline_features is not None):
             raise ValueError("diagnostic rules require a diagnosis task")
-        if self.kind == "diagnosis":
+        if self.kind in ("diagnosis", "strategy_improvement"):
             if not (self.diagnosis and self.baseline and self.public_log):
                 raise ValueError("diagnosis needs mode, baseline and public_log")
+            if self.diagnosis == "audit" and isinstance(self.diagnosis_rules, AuditRules) and self.difficulty != self.diagnosis_rules.difficulty:
+                raise ValueError(f"{self.id}: hidden grading material does not match {self.difficulty}")
             expected = {"audit": AuditRules, "fraction": FractionRules}[self.diagnosis]
             if not isinstance(self.diagnosis_rules, expected):
                 raise ValueError(f"{self.diagnosis} requires matching diagnosis_rules")
@@ -362,7 +423,7 @@ class Task(Strict):
             raise ValueError("diagnostic inputs require a diagnosis task")
         if self.market == "us" and self.portfolio and self.portfolio.price_limits != "ignore":
             raise ValueError("US tasks do not use Chinese price limits")
-        if self.kind in ("portfolio", "diagnosis", "end_to_end"):
+        if self.kind in ("portfolio", "diagnosis", "strategy_improvement", "end_to_end"):
             # Normalize older YAML files that specified unadjusted settlement prices.
             self.adjustment = PriceAdjustment(research="hfq", execution="hfq")
         elif isinstance(self.adjustment, PriceAdjustment) and self.adjustment.execution is not None:
@@ -402,7 +463,7 @@ class Task(Strict):
             self.max_python_calls = MAX_PYTHON_CALLS
         if self.version == 1 and self.kind != "prediction" and self.max_python_calls is not None:
             raise ValueError("max_python_calls requires a prediction task")
-        if (self.kind in ("portfolio", "diagnosis", "end_to_end")) != (self.portfolio is not None):
+        if (self.kind in ("portfolio", "diagnosis", "strategy_improvement", "end_to_end")) != (self.portfolio is not None):
             raise ValueError("portfolio tasks require trading parameters")
         if self.prediction_inputs == "mixed" and (not self.factor_library_path or self.kind not in ("prediction", "end_to_end", "diagnosis")):
             raise ValueError("mixed inputs require a feature library")
@@ -411,7 +472,7 @@ class Task(Strict):
         if self.factor_library_path is not None and self.prediction_inputs == "alpha158":
             raise ValueError("choose factor_library_path or the legacy alpha158 setting")
         if self.factor_library_path is not None or self.prediction_inputs == "alpha158":
-            from .evaluation.feature_library import FeatureLibrary
+            from .evaluation.factor.library import FeatureLibrary
             self._feature_library = FeatureLibrary.load(self.factor_library_path, self.train[1])
             if (self.prediction_level or self.end_to_end_level) and not self._feature_library.standard:
                 raise ValueError("graded prediction requires the complete ordered Alpha158 library")
@@ -445,12 +506,24 @@ class Task(Strict):
     def load(cls, path, *, frozen_library=None):
         path = Path(path)
         config = yaml.safe_load(path.read_text())
-        rule = None
-        if path.name == "task.yaml":
-            if not isinstance(config, dict) or not isinstance(config.get("verifier"), str):
-                raise ValueError(f"{path}: task package requires an explicit verifier")
-            rule = config.pop("verifier")
-            if config.get("diagnosis") == "audit":
+        packaged = path.name == "task.yaml"
+        if packaged:
+            if not isinstance(config, dict) or config.get("difficulty") not in ("easy", "medium", "hard"):
+                raise ValueError(f"{path}: task package requires difficulty")
+            for key in ("prediction_level", "end_to_end_level", "diagnosis", "verifier"):
+                if key in config:
+                    raise ValueError(f"{path}: remove redundant {key}")
+            kind, level = config["kind"], config["difficulty"]
+            if kind in ("factor", "portfolio"):
+                key = "mining_rules" if kind == "factor" else "allocation_rules"
+                if key not in config or not isinstance(config[key], dict) or {"rule", "difficulty"} & config[key].keys():
+                    raise ValueError(f"{path}: expected {key} parameters; kind and difficulty select the grading rule")
+                config[key]["rule"] = ("allocation-utility-v2" if kind == "portfolio" else
+                                       "rank-mining-v1" if level == "easy" else "rank-mining-v2")
+            if kind == "strategy_improvement":
+                if level != "medium":
+                    raise ValueError(f"{path}: strategy improvement supports medium difficulty")
+            if kind == "diagnosis":
                 config["diagnosis_rules"] = yaml.safe_load((path.parent / "private/grading.yaml").read_text())
                 for key, name in (("baseline_features", "features.py"), ("baseline", "strategy.py"), ("public_log", "training.log")):
                     config[key] = (path.parent / "baseline" / name).read_text()
@@ -463,12 +536,9 @@ class Task(Strict):
                 raise ValueError("choose factor_library_path or prediction_inputs")
             config["factor_library_path"] = frozen_library or (path.parent / config["factor_library_path"]).resolve()
         task = cls.model_validate(config)
-        if rule is not None:
+        if packaged:
             if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", task.id) or ".." in task.id:
                 raise ValueError(f"{path}: invalid task ID")
-            expected = "audit" if task.diagnosis == "audit" else task.evaluator_version
-            if rule != expected:
-                raise ValueError(f"{path}: expected verifier {expected}, got {rule}")
         return task
 
 

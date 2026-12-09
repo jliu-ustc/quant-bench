@@ -12,11 +12,11 @@ from qlib.contrib.data.loader import Alpha158DL
 
 from quant_bench.contracts import CandidateError, MissingCapability
 from quant_bench.data.session import Session
-from quant_bench.evaluation.alpha158 import factors
-from quant_bench.evaluation.factor import factor_bars, formula, vwap
-from quant_bench.evaluation.mining import validate_expression
+from quant_bench.evaluation.factor.expressions import factors
+from quant_bench.evaluation.factor.expressions import factor_bars, formula, vwap
+from quant_bench.evaluation.factor.mining import validate_expression
 from quant_bench.evaluation.prediction import score_bundle
-from quant_bench.evaluation.strategy import strategy_process
+from quant_bench.evaluation.portfolio.allocation import strategy_process
 from quant_bench.evaluation.drivers.history import MarketHistory
 from test_v3 import fixture, sample, set_prices
 

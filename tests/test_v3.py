@@ -13,14 +13,14 @@ import yaml
 
 from quant_bench.contracts import Task, CandidateError
 from quant_bench.data.session import Session
-from quant_bench.evaluation import portfolio
-from quant_bench.evaluation.allocation_controls import allocate
+from quant_bench.evaluation.portfolio import backtest as portfolio
+from quant_bench.evaluation.portfolio.controls import allocate
 from ridge_reference import ridge_signals
-from quant_bench.evaluation.factor import formula
+from quant_bench.evaluation.factor.expressions import formula
 from quant_bench.evaluation.metrics import open_to_open_returns
 from quant_bench.evaluation import score_submission
 from quant_bench.evaluation.prediction import prediction_metrics, score_bundle
-from quant_bench.evaluation.strategy import strategy_process
+from quant_bench.evaluation.portfolio.allocation import strategy_process
 from quant_bench.harbor import package_config, package_id
 from quant_bench.research.protocol import instructions
 from quant_bench.runner import Run
@@ -59,9 +59,9 @@ def set_prices(session, panel):
 
 class DailyContracts(unittest.TestCase):
     def test_published_matrix_and_defaults(self):
-        from quant_bench.harbor.tasks import public_package
+        from quant_bench.harbor.matrix import public_package
         paths = sorted((ROOT / "tasks").glob("*/*/task.yaml"))
-        self.assertEqual(len(paths), 66)
+        self.assertEqual(len(paths), 67)
         with tempfile.TemporaryDirectory() as tmp:
             for path in paths:
                 task = Task.load(path)
@@ -127,7 +127,7 @@ class DailyContracts(unittest.TestCase):
 class ContainerTests(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.task = sample().model_copy(update={"end_to_end_level":"hard"})
+        self.task = sample().model_copy(update={"difficulty":"hard"})
         self.panel = fixture(self.task).assign(in_universe=True)
         self.session = Session(self.task, None, lambda *a, **k: None)
         set_prices(self.session, self.panel)

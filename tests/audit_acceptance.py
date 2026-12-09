@@ -9,7 +9,7 @@ from quant_bench.contracts import Task
 from quant_bench.data.session import Session
 from quant_bench.data.snapshot import LocalSnapshotStore
 from quant_bench.evaluation import score_submission
-from quant_bench.resources import resource_root
+from quant_bench.run_config import resource_root
 from quant_bench.harbor import load_json
 ROOT = resource_root()
 from quant_bench.research.protocol import instructions
@@ -23,7 +23,7 @@ def tasks():
 
 def witness(task):
     if task.diagnosis_rules.difficulty == "hard":
-        from quant_bench.evaluation.audit_scenarios import example
+        from quant_bench.evaluation.diagnosis.scenarios import example
         return example(task.market, trigger=True)
     return {
         "closes": {"AAA": [10,10,10,10,10,12,11,12], "BBB": [10,10,10,10,12,30,22,21],

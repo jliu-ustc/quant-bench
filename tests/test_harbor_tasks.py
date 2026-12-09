@@ -9,7 +9,7 @@ from unittest.mock import patch
 import yaml
 from quant_bench.harbor import load_json, package_id
 from quant_bench.harbor.matrix import prepare, inputs, task_path
-from quant_bench.resources import resource_root
+from quant_bench.run_config import resource_root
 from quant_bench.research.protocol import instructions
 
 
@@ -26,7 +26,7 @@ class MatrixTests(unittest.TestCase):
         self.config.write_text(yaml.safe_dump(dict(snapshots={"cn":"market"},harnesses={"fixture":self.profile},matrix=groups)))
         with patch("quant_bench.harbor.matrix.LocalSnapshotStore") as store:
             market = store.return_value.__enter__.return_value
-            market.snapshot_id, market.snapshot_sha256 = "demo","digest"
+            market.snapshot_id, market.snapshot_sha256, market.max_cutoff_date = "demo","digest",None
             return prepare(self.config,self.directory/"experiment")
 
     def test_shared_task_and_external_relative_reference(self):
@@ -41,6 +41,7 @@ class MatrixTests(unittest.TestCase):
         task, snap, group = inputs(trial)
         self.assertEqual(task.max_trials,2)
         self.assertEqual(snap["sha256"],"digest")
+        self.assertIsNone(snap["cutoff_date"])
         public = Path(other["tasks"][0]["path"])
         self.assertEqual(package_id(public),task.id)
         self.assertEqual((public/"instruction.md").read_text(),instructions(task))

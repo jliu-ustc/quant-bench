@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 
 from quant_bench.baselines import factor, prediction
-from quant_bench.evaluation.factor import syntax_tree
+from quant_bench.evaluation.factor.expressions import syntax_tree
 from quant_bench.research.runtime import container
 
 

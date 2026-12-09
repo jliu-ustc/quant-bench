@@ -2,12 +2,22 @@
 version: 2
 id: diagnosis_us_406
 kind: diagnosis
+difficulty: medium
 market: us
 objective: Audit the following strategy. Each score is the population standard deviation
   of the most recent three daily simple returns ending at today's close, floored at
   0.0001. Normalize reciprocal scores to sum to one, then cap each weight at max_weight.
   Leave any excess in cash. Take the largest common step from actual weights toward
   those targets under max_turnover.
+research_sources:
+- arxiv
+- openreview
+- github
+- akshare_news
+- akshare_reports
+- cninfo_announcements
+- alternative_news_cctv
+- financial_statements
 universe: sp500
 train:
 - 2024-10-01
@@ -35,5 +45,3 @@ portfolio:
   max_turnover: 0.4
   buy_fee: 0.0005
   sell_fee: 0.0015
-diagnosis: audit
-verifier: audit

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {apiContextWindow} from "../src/quant_bench/agent/model_window.mjs";
+import {apiContextWindow} from "../src/quant_bench/agent/tools.ts";
 
 const model = {api:"openai-completions", id:"org/model", baseUrl:"https://models.invalid/v1"};
 const registry = {getApiKeyAndHeaders:async () => ({ok:true, apiKey:"test-only"})};

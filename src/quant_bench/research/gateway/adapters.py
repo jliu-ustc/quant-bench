@@ -14,8 +14,8 @@ from urllib.parse import quote
 
 import requests
 
-from quant_bench.data.market.akshare import data_proxy_env
-from quant_bench.data.research_material import RETRY_DELAYS, RETRY_STATUSES, child_env, retrieve
+from quant_bench.data.online import data_proxy_env
+from quant_bench.data.online import RETRY_DELAYS, RETRY_STATUSES, child_env, retrieve
 
 
 SWH_API = "https://archive.softwareheritage.org/api/1"

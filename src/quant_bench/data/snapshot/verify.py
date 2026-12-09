@@ -8,6 +8,7 @@ import sqlite3
 import tempfile
 from datetime import date, datetime, time as dt_time, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
@@ -15,8 +16,8 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from quant_bench.contracts import DataConflict, DataUnavailable
-from quant_bench.data.policy import BAOSTOCK_HFQ, SHANGHAI, TENCENT_BARS
-from quant_bench.data.snapshot.corpus import CORPUS_DDL
+from quant_bench.data.session import BAOSTOCK_HFQ, SHANGHAI, TENCENT_BARS
+from quant_bench.data.snapshot.corpus import CORPUS_DDL, CorpusWriter, RESEARCH_SOURCES
 from quant_bench.data.snapshot.schema import (
     FileEntry,
     SnapshotCoverage,
@@ -157,8 +158,10 @@ def verify_snapshot(
             audit["checks"]["universe_membership"] = {"ok": True, "rows": len(mem_df)}
 
         # 6. Research corpus SQLite check
-        db_path = root / "research" / "research_corpus.sqlite"
-        if db_path.is_file():
+        for rel in manifest.files:
+            if not (rel.startswith("research/") and rel.endswith(".sqlite")) or rel == "research/financials.sqlite":
+                continue
+            db_path = root / rel
             conn = sqlite3.connect(f"file:{db_path}?mode=ro&immutable=1", uri=True)
             try:
                 doc_count = int(conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0])
@@ -167,7 +170,7 @@ def verify_snapshot(
                     raise DataConflict(f"research_corpus FTS5 out of sync: docs={doc_count} vs fts={fts_count}")
                 bad_ts = conn.execute("SELECT doc_id, available_at, available_at_us FROM documents").fetchall()
                 cutoff_us = (
-                    dt_to_utc_us(datetime.combine(cutoff, dt_time.max, SHANGHAI))
+                    dt_to_utc_us(datetime.combine(cutoff, dt_time.max, ZoneInfo("America/New_York") if manifest.coverage.markets == ["us"] else SHANGHAI))
                     if cutoff is not None
                     else None
                 )
@@ -177,7 +180,7 @@ def verify_snapshot(
                         raise DataConflict(f"research_corpus timestamp mismatch for {doc_id}")
                     if cutoff_us is not None and avail_us > cutoff_us:
                         raise DataConflict(f"research_corpus leaks document {doc_id} beyond cutoff {cutoff}")
-                audit["checks"]["research_corpus"] = {"ok": True, "documents": doc_count}
+                audit["checks"][db_path.stem] = {"ok": True, "documents": doc_count}
             finally:
                 conn.close()
 
@@ -186,8 +189,8 @@ def verify_snapshot(
         store.close()
 
 
-def _truncate_sqlite_corpus(src_db: Path, dst_db: Path, cutoff_date: date) -> tuple[FileEntry, list[str], int]:
-    cutoff_us = dt_to_utc_us(datetime.combine(cutoff_date, dt_time.max, SHANGHAI))
+def _truncate_sqlite_corpus(src_db: Path, dst_db: Path, cutoff_date: date, zone=SHANGHAI) -> tuple[FileEntry, list[str], int]:
+    cutoff_us = dt_to_utc_us(datetime.combine(cutoff_date, dt_time.max, zone))
     dst_db.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="qb-corpus-trunc-") as tmp_str:
         work_dst = Path(tmp_str) / "corpus.sqlite"
@@ -317,12 +320,30 @@ def materialize_cutoff_view(
         # Truncate research SQLite corpus physically
         research_sources: list[str] = []
         research_docs = 0
-        src_db = src_root / "research" / "research_corpus.sqlite"
-        if src_db.is_file():
-            entry, research_sources, research_docs = _truncate_sqlite_corpus(
-                src_db, stage / "research" / "research_corpus.sqlite", cutoff
-            )
-            files["research/research_corpus.sqlite"] = entry
+        for rel in parent.files:
+            if not rel.startswith("research/") or not rel.endswith(".sqlite"):
+                continue
+            if rel == "research/financials.sqlite":
+                from .financials import copy_window
+                symbols = pq.read_table(stage / "market/market_daily.parquet", columns=["symbol"])["symbol"].unique().to_pylist()
+                rows = copy_window(src_root / rel, stage / rel, parent.coverage.markets[0],
+                                   date.min, cutoff, symbols)
+                files[rel] = FileEntry(sha256=sha256_file(stage / rel), bytes=(stage / rel).stat().st_size, rows=rows)
+            else:
+                zone = ZoneInfo("America/New_York") if parent.coverage.markets == ["us"] else SHANGHAI
+                kind = Path(rel).stem
+                if kind in RESEARCH_SOURCES:
+                    end_us = dt_to_utc_us(datetime.combine(cutoff, dt_time.max, zone))
+                    with CorpusWriter(stage / rel) as writer:
+                        writer.copy_sources(src_root / rel, RESEARCH_SOURCES[kind], bounds=(-2**63, end_us))
+                        counts = writer.finalize()
+                    sources, count = list(counts), sum(counts.values())
+                    entry = FileEntry(sha256=sha256_file(stage / rel), bytes=(stage / rel).stat().st_size, rows=count)
+                else:
+                    entry, sources, count = _truncate_sqlite_corpus(src_root / rel, stage / rel, cutoff, zone)
+                files[rel] = entry
+                research_sources.extend(sources)
+                research_docs += count
 
         cal_df = pq.read_table(stage / "market" / "calendar.parquet").to_pandas()
         daily_df = pq.read_table(stage / "market" / "market_daily.parquet", columns=["symbol"]).to_pandas()
@@ -400,3 +421,26 @@ def compare_raw_vwap(missing, vendor):
         ["missing", "invalid_vendor_bar", "price_mismatch", "volume_mismatch",
          "vwap_mismatch", "review_trade_scope"], default="matched_for_review")
     return out.drop(columns="_merge")
+
+
+def snapshot_info(snapshot_dir: str | Path) -> dict:
+    root = Path(snapshot_dir).resolve()
+    store = LocalSnapshotStore(root, verify_hashes=False)
+    try:
+        m = store.manifest
+        total_bytes = sum(e.bytes for e in m.files.values())
+        return {
+            "path": str(root),
+            "kind": m.kind,
+            "snapshot_id": m.snapshot_id,
+            "snapshot_sha256": m.snapshot_sha256,
+            "parent_snapshot_sha256": m.parent_snapshot_sha256,
+            "built_at_utc": m.built_at_utc,
+            "cutoff_date": str(m.cutoff_date) if m.cutoff_date else None,
+            "total_mb": round(total_bytes / (1024 * 1024), 2),
+            "file_count": len(m.files),
+            "coverage": m.coverage.model_dump(mode="json"),
+            "provenance": m.provenance,
+        }
+    finally:
+        store.close()

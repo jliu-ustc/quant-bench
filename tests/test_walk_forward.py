@@ -9,7 +9,7 @@ import pandas as pd
 
 from quant_bench.contracts import Task
 from quant_bench.evaluation.metrics import open_to_open_returns
-from quant_bench.evaluation.mining import validate_expression
+from quant_bench.evaluation.factor.mining import validate_expression
 from quant_bench.harbor.matrix import freeze
 from quant_bench.harbor import ROOT
 from quant_bench.research.protocol import instructions
@@ -70,6 +70,32 @@ class WalkForwardTests(unittest.TestCase):
                         [*rows[:2],dict(rows[2],metrics={"sr":float("nan")})]):
             self.assertIsNone(aggregate(invalid)[0]["score"])
         self.assertEqual(len(aggregate(rows + [dict(r,model="b") for r in rows])), 2)
+        mixed = [dict(r, research_mode=mode, metrics={"sr": value}) for r in rows
+                 for mode, value in (("offline", 1.0), ("online", 2.0))]
+        self.assertEqual({r["research_mode"]: r["score"] for r in aggregate(mixed)},
+                         {"offline": 1.0, "online": 2.0})
+
+    def test_harbor_repeats_use_the_frozen_group_configuration(self):
+        from quant_bench.harbor.summary import refresh, summarize
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            job = root / "group-001"
+            manifest = {"groups": {job.name: {"repeats": 2, "budget": {}}}}
+            (root / "experiment.json").write_text(json.dumps(manifest))
+            for quarter in (1, 2, 3):
+                for attempt in (0, 1):
+                    trial = job / f"trial-{quarter}-{attempt}"
+                    (trial / "verifier").mkdir(parents=True)
+                    (trial / "config.json").write_text("{}")
+                    result = dict(task_id=f"sample_wf{quarter}", status="scored", primary_metric="sr",
+                                  metrics={"sr": quarter + 2 * attempt})
+                    (trial / "verifier/result.json").write_text(json.dumps(result))
+            refresh(root)
+            result = summarize(job)["walk_forward"][0]
+            self.assertEqual(result, json.loads((root / "summary.json").read_text())["groups"][job.name]["walk_forward"][0])
+            self.assertEqual((result["quarters"], result["score"]), ([2., 3., 4.], 3.))
+            (trial / "verifier/result.json").unlink()
+            self.assertIsNone(summarize(job)["walk_forward"][0]["score"])
 
     def test_forecast_requires_one_recorded_rules_digest(self):
         rows = [dict(task_id=f"custom_wf{i}", evaluator="prediction-transfer-v1", status="scored",
@@ -99,6 +125,10 @@ class WalkForwardTests(unittest.TestCase):
                 for i,v in enumerate((.01,.02,.06),1)]
         expected = .03 - .5 * np.std([.01,.02,.06])
         self.assertAlmostEqual(aggregate(rows)[0]["score"], expected)
+        repeated = [dict(r, metrics={key: r["metrics"][key] + d,
+                    "scenes": [dict(s, incremental_ic=s["incremental_ic"] + d) for s in r["metrics"]["scenes"]]})
+                    for r in rows for d in (-.01, .01)]
+        self.assertAlmostEqual(aggregate(repeated, repeats=2)[0]["score"], expected)
         rows[0]["metrics"]["scenes"].pop()
         self.assertIsNone(aggregate(rows)[0]["score"])
 

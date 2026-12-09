@@ -1,4 +1,7 @@
 """A submission survives a failed verifier and a retry replaces that trial's reward."""
+from datetime import date
+from importlib.util import find_spec
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -9,7 +12,7 @@ from quant_bench.grading import evaluator_digest, grade_trial
 from quant_bench.harbor import load_json, store_json
 from quant_bench.harbor.matrix import freeze
 from quant_bench.research.runtime import bundle_digest
-from quant_bench.resources import resource_root
+from quant_bench.run_config import resource_root
 from quant_bench.walk_forward import expand
 
 
@@ -22,7 +25,7 @@ class HarborGradingTests(unittest.TestCase):
         frozen = self.root / "tasks" / self.task.id
         freeze(self.task, frozen)
         group = {"tasks": [self.task.id], "methods": ["fixed"], "repeats": 1, "budget": {}}
-        record = {"snapshots": {"s": {"path": "/market", "sha256": "fixed"}},
+        record = {"snapshots": {"s": {"path": "/market", "sha256": "fixed", "cutoff_date": None}},
                   "tasks": {self.task.id: {"sha256": bundle_digest(frozen), "rules": evaluator_digest(self.task), "snapshot": "s"}},
                   "groups": {"group-001": group}}
         store_json(self.root / "experiment.json", record)
@@ -45,7 +48,7 @@ class HarborGradingTests(unittest.TestCase):
         with patch("quant_bench.grading.LocalSnapshotStore", side_effect=OSError("storage offline")):
             self.assertEqual(grade_trial(self.trial)["status"], "infrastructure_failure")
         with patch("quant_bench.grading.LocalSnapshotStore") as store, patch("quant_bench.grading.FrozenPredictionSession"), patch("quant_bench.grading.score") as score:
-            store.return_value.__enter__.return_value = Mock(snapshot_sha256="fixed", snapshot_id="sample")
+            store.return_value.__enter__.return_value = Mock(snapshot_sha256="fixed", snapshot_id="sample", max_cutoff_date=None)
             score.return_value = {self.task.primary_metric: 0.12}
             for _ in range(2):
                 self.assertEqual(grade_trial(self.trial)["status"], "scored")
@@ -54,6 +57,102 @@ class HarborGradingTests(unittest.TestCase):
         self.assertEqual(load_json(self.trial / "verifier/reward.json")["score"], 0.12)
         rows = load_json(self.root / "summary.json")["scores"]
         self.assertEqual([(r["valid"], r["total"]) for r in rows], [(1, 1)])
+
+    @unittest.skipUnless(shutil.which("harbor") or find_spec("harbor"), "requires Harbor")
+    def test_failed_retry_retains_the_published_score_in_both_systems(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        import sys
+        from quant_bench.cli import main
+
+        self.submit()
+        task_path = load_json(self.trial / "config.json")["task"]["path"]
+        native = dict(task_name=self.task.id, trial_name=self.trial.name, trial_uri=self.trial.as_uri(),
+                      task_id={"path": task_path}, task_checksum="fixture", config={"task": {"path": task_path}},
+                      finished_at="2025-10-01T00:00:00Z", agent_info={"name": "fixed", "version": "1"})
+        store_json(self.trial / "result.json", native)
+        store_json(self.trial.parent / "result.json", {"stats": {"n_total_trials": 1}})
+
+        def grades(expected):
+            qb = load_json(self.trial / "verifier/reward.json").get("score")
+            harbor = load_json(self.trial / "result.json")
+            rewards = (harbor["verifier_result"] or {}).get("rewards", {})
+            self.assertEqual((qb, rewards.get("score")), (expected, expected))
+            self.assertEqual(harbor["reward_valid"], expected is not None)
+            group, = load_json(self.trial.parent / "result.json")["stats"]["evals"].values()
+            self.assertEqual(group["n_trials"], int(expected is not None))
+            self.assertEqual(load_json(self.root / "summary.json")["scores"][0]["mean"], expected)
+
+        with patch("quant_bench.grading.LocalSnapshotStore", side_effect=OSError("offline")):
+            self.assertEqual(grade_trial(self.trial)["status"], "infrastructure_failure")
+        grades(None)
+        with patch("quant_bench.grading.LocalSnapshotStore") as store, patch("quant_bench.grading.score",
+                return_value={self.task.primary_metric: .12}):
+            store.return_value.__enter__.return_value = Mock(snapshot_sha256="fixed", snapshot_id="test", max_cutoff_date=None)
+            self.assertEqual(grade_trial(self.trial)["status"], "scored")
+        grades(.12)
+        with patch("quant_bench.grading.LocalSnapshotStore", side_effect=OSError("offline")), \
+             patch.object(sys, "argv", ["quant-bench", "grade", "--trial", str(self.trial)]), \
+             redirect_stdout(StringIO()), self.assertRaises(SystemExit) as exit_code:
+            main()
+        self.assertEqual(exit_code.exception.code, 1)
+        self.assertEqual(load_json(self.trial / "verifier/result.json")["status"], "scored")
+        failed = load_json(self.trial / "verifier/last_failed_retry.json")
+        self.assertTrue(failed["previous_score_retained"])
+        self.assertIn("offline", failed["error"])
+        grades(.12)
+
+    def test_missing_frozen_directory_preserves_score_until_recovered(self):
+        self.assertEqual(grade_trial(self.trial)["status"], "no_submission")
+        answer = self.submit()
+        with patch("quant_bench.grading.LocalSnapshotStore") as store, patch("quant_bench.grading.score", return_value={"rank_ic": .12}):
+            store.return_value.__enter__.return_value = Mock(snapshot_sha256="fixed", snapshot_id="sample", max_cutoff_date=None)
+            self.assertEqual(grade_trial(self.trial)["status"], "scored")
+            moved = answer.rename(self.root / "temporary-outage")
+            retry = grade_trial(self.trial)
+            self.assertEqual(retry["failure_stage"], "submission_storage")
+            self.assertTrue(retry["previous_score_retained"])
+            self.assertEqual(load_json(self.trial / "verifier/reward.json")["score"], .12)
+            moved.rename(answer)
+            self.assertEqual(grade_trial(self.trial)["status"], "scored")
+
+    def test_retry_rejects_cutoff_only_change(self):
+        import yaml
+        from test_snapshot_store import SyntheticBaoStockClient
+        from quant_bench.data.snapshot import LocalSnapshotStore
+        from quant_bench.collect.snapshot import build_snapshot
+        from quant_bench.harbor.matrix import prepare
+
+        market = self.root / "market"
+        build_snapshot(output_dir=market, universe_spec="sh600000,sh600036,sz000001",
+                       start_date=date(2023, 12, 1), end_date=date(2024, 12, 31),
+                       bs_client=SyntheticBaoStockClient(), workers=1, derive_price_limits=True, with_corpus=False)
+        path = market / "manifest.json"
+        manifest = load_json(path)
+        manifest["cutoff_date"] = "2024-12-31"
+        store_json(path, manifest)
+        config = self.root / "run.yaml"
+        config.write_text(yaml.safe_dump(dict(snapshots={"cn": str(market)},
+                          harnesses={"fixed": {"type": "external", "command": ["python", "client.py"]}},
+                          matrix=[dict(tasks=["factor_cn_1d_easy"], methods=["fixed"], windows=[1])])))
+        experiment = self.root / "cutoff-test"
+        job, = prepare(config, experiment)
+        self.trial = experiment / "group-001/attempt"
+        self.trial.mkdir(parents=True)
+        store_json(self.trial / "config.json", {"task": job["tasks"][0]})
+        self.submit()
+        snapshot, = load_json(experiment / "experiment.json")["snapshots"].values()
+        self.assertEqual(snapshot["cutoff_date"], "2024-12-31")
+        manifest["cutoff_date"] = "2024-12-30"
+        store_json(path, manifest)
+        with LocalSnapshotStore(market) as store:
+            self.assertEqual(store.snapshot_sha256, snapshot["sha256"])
+        with patch("quant_bench.grading.score") as scorer:
+            result = grade_trial(self.trial)
+            scorer.assert_not_called()
+        self.assertEqual(result["status"], "infrastructure_failure")
+        self.assertIn("expected 2024-12-31, got 2024-12-30", result["error"])
+        self.assertNotIn("score", load_json(self.trial / "verifier/reward.json"))
 
     def test_no_submission(self):
         self.assertEqual(grade_trial(self.trial)["status"], "no_submission")
@@ -71,7 +170,7 @@ class HarborGradingTests(unittest.TestCase):
             market = store.return_value.__enter__.return_value
             market.snapshot_sha256 = "other"
             self.assertIn("snapshot changed", grade_trial(self.trial)["error"])
-            market.snapshot_sha256, market.snapshot_id = "fixed", "sample"
+            market.snapshot_sha256, market.snapshot_id, market.max_cutoff_date = "fixed", "sample", None
             (answer / "factor.json").write_text("{}")
             self.assertIn("answer changed", grade_trial(self.trial)["error"])
 

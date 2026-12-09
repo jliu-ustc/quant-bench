@@ -14,13 +14,13 @@ from unittest.mock import patch
 import pandas as pd
 
 from quant_bench.contracts import Task, CandidateError, DataUnavailable
-from quant_bench.evaluation import audit, fraction
-from quant_bench.evaluation.audit_reference import RULES, public_case, reference_sources
-from quant_bench.evaluation.diagnosis import rules_digest
+from quant_bench.evaluation.diagnosis import audit, fraction
+from quant_bench.evaluation.diagnosis.scenarios import RULES, public_case, reference_sources
+from quant_bench.evaluation.diagnosis.audit import rules_digest
 from quant_bench.contracts import required_files
 from quant_bench.evaluation import score_submission
 from quant_bench.harbor import ROOT
-from quant_bench.harbor.tasks import public_package
+from quant_bench.harbor.matrix import public_package
 
 from quant_bench.harbor.summary import audit_summary, summarize
 from quant_bench.runner import Run

@@ -14,7 +14,7 @@ from pathlib import Path
 from urllib.parse import quote, urlsplit
 
 from quant_bench.contracts import CandidateError, DataConflict, DataUnavailable
-from quant_bench.data.policy import SHANGHAI, research_visible
+from quant_bench.data.session import SHANGHAI, research_visible
 from quant_bench.data.snapshot.schema import dt_to_utc_us, iso_to_utc_us, tokenize_bilingual
 
 ARXIV_ID = re.compile(r"(\d{2})(0[1-9]|1[0-2])\.\d{4,5}")
@@ -152,7 +152,7 @@ class CorpusWriter:
             self._tmpdir.cleanup()
             self._tmpdir = None
 
-    def copy_sources(self, source_db: Path, sources: tuple[str, ...]) -> None:
+    def copy_sources(self, source_db: Path, sources: tuple[str, ...], *, bounds=None, symbols=None) -> None:
         """Copy selected records and compressed bodies from an immutable release."""
         uri = source_db.resolve().as_uri() + "?mode=ro&immutable=1"
         self.conn.execute("ATTACH DATABASE ? AS previous", (uri,))
@@ -164,10 +164,20 @@ class CorpusWriter:
                 if r[1] in previous and r[1] != "rowid"
             )
             params = ", ".join("?" for _ in sources)
+            where = f"source IN ({params})"
+            values = list(sources)
+            if bounds is not None:
+                where += " AND available_at_us BETWEEN ? AND ?"
+                values.extend(bounds)
+            if symbols is not None:
+                self.conn.execute("CREATE TEMP TABLE IF NOT EXISTS scope(symbol TEXT PRIMARY KEY)")
+                self.conn.execute("DELETE FROM scope")
+                self.conn.executemany("INSERT INTO scope VALUES (?)", ((s.lower(),) for s in symbols))
+                where += " AND (NULLIF(symbol,'') IS NULL OR lower(symbol) IN (SELECT symbol FROM scope))"
             with self.conn:
                 self.conn.execute(
                     f"INSERT INTO main.documents ({columns}) SELECT {columns} FROM previous.documents "
-                    f"WHERE source IN ({params}) ORDER BY rowid", sources,
+                    f"WHERE {where} ORDER BY rowid", values,
                 )
                 self.conn.execute(
                     "INSERT INTO main.document_fulltext SELECT f.* FROM previous.document_fulltext f "

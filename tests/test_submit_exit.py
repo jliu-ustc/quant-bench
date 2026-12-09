@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from quant_bench.agent import launch, supervision
+from quant_bench.agent import runtime
 from quant_bench.contracts import CandidateError
 from quant_bench.runner import Run
 from test_benchmark import TestSkill, sample
@@ -72,26 +72,26 @@ class HarborWaitTests(unittest.IsolatedAsyncioTestCase):
         self.control.feed_data((json.dumps(payload) + "\n").encode())
 
     async def test_no_freeze_keeps_research_timeout(self):
-        self.assertEqual(await supervision.wait_for_agent(self.proc, self.control, .02), "timeout")
+        self.assertEqual(await runtime.wait_for_agent(self.proc, self.control, .02), "timeout")
 
     async def test_natural_exit_does_not_wait_for_notice(self):
         self.exit.set()
-        status = await asyncio.wait_for(supervision.wait_for_agent(self.proc, self.control, 60), 1)
+        status = await asyncio.wait_for(runtime.wait_for_agent(self.proc, self.control, 60), 1)
         self.assertEqual(status, "completed")
 
     async def test_frozen_gets_full_grace_even_at_research_deadline(self):
         self.freeze()
         asyncio.get_running_loop().call_later(.08, self.exit.set)
-        self.assertEqual(await supervision.wait_for_agent(self.proc, self.control, .03), "completed")
+        self.assertEqual(await runtime.wait_for_agent(self.proc, self.control, .03), "completed")
 
     async def test_delayed_notification_uses_original_freeze_time(self):
-        self.assertEqual(supervision.EXIT_GRACE_SECONDS, 5.)
+        self.assertEqual(runtime.EXIT_GRACE_SECONDS, 5.)
         self.freeze(age=5.1)
-        status = await asyncio.wait_for(supervision.wait_for_agent(self.proc, self.control, 60), 1)
-        self.assertEqual(status, supervision.GRACE_EXPIRED)
+        status = await asyncio.wait_for(runtime.wait_for_agent(self.proc, self.control, 60), 1)
+        self.assertEqual(status, runtime.GRACE_EXPIRED)
 
     async def test_cancel_releases_the_control_reader(self):
-        task = asyncio.create_task(supervision.wait_for_agent(self.proc, self.control, 60))
+        task = asyncio.create_task(runtime.wait_for_agent(self.proc, self.control, 60))
         await asyncio.sleep(0)
         await asyncio.sleep(0)
         task.cancel()

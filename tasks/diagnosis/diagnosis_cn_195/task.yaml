@@ -2,6 +2,7 @@
 version: 2
 id: diagnosis_cn_195
 kind: diagnosis
+difficulty: medium
 market: cn
 objective: Audit the following strategy. For each symbol, raw momentum is today's
   close divided by the trailing four-close arithmetic mean including today, minus
@@ -11,6 +12,15 @@ objective: Audit the following strategy. For each symbol, raw momentum is today'
   by ascending symbol. Aim for 40% per top-two name subject to max_weight and zero
   elsewhere. Move from current weights toward these goals by the largest common step
   allowed by max_turnover, keeping residual cash.
+research_sources:
+- arxiv
+- openreview
+- github
+- akshare_news
+- akshare_reports
+- cninfo_announcements
+- alternative_news_cctv
+- financial_statements
 universe: csi300+csi500
 train:
 - 2024-10-01
@@ -38,5 +48,3 @@ portfolio:
   max_turnover: 0.4
   buy_fee: 0.0005
   sell_fee: 0.0015
-diagnosis: audit
-verifier: audit

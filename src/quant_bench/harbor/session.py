@@ -10,13 +10,10 @@ from pathlib import Path
 import yaml
 
 from . import load_json, store_json
-from .matrix import inputs
-from ..resources import resource_root
-from ..agent.adapters import ADAPTERS
-from quant_bench.agent.logs import forward_dialogue, read_pi_log
-from ..agent.failure import terminal_reason, output_tail
-from ..agent.launch import prepared_agent, dsh_events
-from ..agent.supervision import GRACE_EXPIRED, record_grace_stop
+from .matrix import check_frozen_market, inputs
+from ..run_config import resource_root
+from ..agent.logs import dsh_events, forward_dialogue, output_tail, read_pi_log, terminal_reason
+from ..agent.runtime import ADAPTERS, GRACE_EXPIRED, prepared_agent, record_grace_stop
 from ..contracts import DataUnavailable
 from ..contracts import Task
 from ..progress import TerminalProgress
@@ -25,7 +22,7 @@ from ..runner import Run
 
 
 from contextlib import contextmanager
-from ..data.market.akshare import MarketDataPool, OnlineSkill, DEFAULT_MARKET_CONCURRENCY
+from ..data.online import MarketDataPool, OnlineSkill, DEFAULT_MARKET_CONCURRENCY
 from ..data.snapshot import LocalSnapshotSkill, LocalSnapshotStore
 
 
@@ -48,7 +45,7 @@ def open_market_backend(args, *, concurrency=DEFAULT_MARKET_CONCURRENCY, progres
         )
     verify = getattr(args, "verify_snapshot", not getattr(args, "no_verify_snapshot", False))
     corpus = getattr(args, "research_corpus", None)
-    if corpus is None:
+    if corpus is None and getattr(args, "frozen_research", None) is None:
         corpus = os.getenv("QUANT_BENCH_RESEARCH_CORPUS") or None
     task = getattr(args, "task_definition", None)
     if task is not None and not task.research_sources:
@@ -65,7 +62,7 @@ def session(pipe):
     config = Path(os.getenv("QUANT_BENCH_CONFIG") or Path("run.yaml")).resolve()
     command = json.loads(sys.stdin.readline())
     task, snapshot, group = inputs(directory.parent)
-    args = Namespace(config=config, agent=harness, target=harness, task=task_path, task_definition=task,
+    args = Namespace(config=config, agent=harness, target=harness, task=task_path, task_definition=task, frozen_research=group["research"],
                      runs_dir=directory / "runs", library_dir=Path(os.getenv("QB_HARBOR_FACTOR_LIBRARY", resource_root() / "factor-library")),
                      factor_batch=None, dataelf=None, model=model, command=command, snapshot=None)
     if harness == "external" and command is not None:
@@ -82,8 +79,7 @@ def session(pipe):
     if task.version == 2 and (getattr(args, "data_mode", "") == "online" or args.snapshot is None):
         raise ValueError("Harbor v2 requires a frozen market snapshot")
     with TerminalProgress(sys.stderr) as progress, open_market_backend(args) as (market, store):
-        if store.snapshot_sha256 != snapshot["sha256"]:
-            raise ValueError("research snapshot has changed")
+        check_frozen_market(store, snapshot)
         run = Run(task, market, args.runs_dir, trial_dir=directory.parent, progress=progress, snapshot_store=store,
                   financials_path=getattr(args, "financials", None),
                   research_online=getattr(args, "research_online", False),

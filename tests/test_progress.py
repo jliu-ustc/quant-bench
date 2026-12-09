@@ -86,7 +86,7 @@ class ProgressTests(unittest.TestCase):
 
     def invoke(self, task, agent):
         from quant_bench.contracts import Task
-        from quant_bench.data.market.akshare import OnlineSkill
+        from quant_bench.data.online import OnlineSkill
         from quant_bench.runner import Run
         output = io.StringIO()
         with tempfile.TemporaryDirectory() as root, TerminalProgress(output) as progress:
@@ -225,7 +225,7 @@ class ProgressTests(unittest.TestCase):
         self.assertNotIn("Traceback (most recent call last)", text)
 
     def test_aktools_proxy_is_local_to_child(self):
-        from quant_bench.data.market.akshare import aktools_env
+        from quant_bench.data.online import aktools_env
 
         parent = {"http_proxy": "http://shell.invalid:1234", "HTTPS_PROXY": "http://shell.invalid:1234",
                   "NO_PROXY": "localhost"}
@@ -255,9 +255,9 @@ class ProgressTests(unittest.TestCase):
             page = json.dumps({"total_rows": 2, "offset": 0, "rows": [{"data": "PRIVATE-success-row"}]})
             client = Mock(initialize=AsyncMock(), call_tool=AsyncMock(side_effect=[reply(False, page),
                           reply(True, "ProxyError: PRIVATE-proxy timeout", "line two"), reply(True)]))
-            with patch("quant_bench.data.market.akshare.stdio_client", return_value=nullcontext((None, None))), patch(
-                    "quant_bench.data.market.akshare.ClientSession", return_value=nullcontext(client)), patch(
-                    "quant_bench.data.market.akshare.TemporaryDirectory", return_value=nullcontext(".")):
+            with patch("quant_bench.data.online.stdio_client", return_value=nullcontext((None, None))), patch(
+                    "quant_bench.data.online.ClientSession", return_value=nullcontext(client)), patch(
+                    "quant_bench.data.online.TemporaryDirectory", return_value=nullcontext(".")):
                 for _ in range(2):
                     with self.assertRaises(DataUnavailable) as caught:
                         run.session.fetch("calendar_trade_date_hist_sina", {})
@@ -317,8 +317,8 @@ class ProgressTests(unittest.TestCase):
             self.assertNotIn(marker, text)
 
     def test_structured_harness_errors_and_silent_exit(self):
-        from quant_bench.agent.failure import exit_reason
-        from quant_bench.diagnostics import diagnostic_text
+        from quant_bench.agent.logs import exit_reason
+        from quant_bench.report import diagnostic_text
         dsh_error = {"type": "final", "reason": {"kind": "error", "error": {
             "code": "MISSING_CREDENTIAL", "message": "set DEEPSEEK_API_KEY"}}}
         self.assertEqual(exit_reason("deepseekharness", json.dumps(dsh_error), "", 1),
@@ -332,7 +332,7 @@ class ProgressTests(unittest.TestCase):
             self.assertEqual(diagnostic_text("HTTP 401: Bearer test-secret-992"), "HTTP 401: Bearer [REDACTED]")
 
     def test_pi_length_limit_excludes_truncated_transcript(self):
-        from quant_bench.agent.failure import terminal_reason
+        from quant_bench.agent.logs import terminal_reason
         with tempfile.TemporaryDirectory() as tmp:
             raw = Path(tmp) / "agent.log"
             msg = {"role": "assistant", "content": ["private" * 15000],

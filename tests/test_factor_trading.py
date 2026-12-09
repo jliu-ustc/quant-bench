@@ -14,10 +14,10 @@ from quant_bench.data.session import Session
 from ridge_reference import ridge_signals
 from quant_bench.evaluation.metrics import open_to_open_returns
 from quant_bench.evaluation import score_submission
-from quant_bench.evaluation.portfolio import score
+from quant_bench.evaluation.portfolio.backtest import score
 from quant_bench.evaluation.prediction import batches
 from quant_bench.research.protocol import instructions
-from quant_bench.evaluation.factor_returns import portfolio_returns
+from quant_bench.evaluation.factor.mining import portfolio_returns
 from test_v3 import fixture, sample, set_prices
 
 
@@ -116,7 +116,7 @@ class HorizonTest(unittest.TestCase):
         for stage in ("validation", "test"):
             truth = open_to_open_returns(self.panel, getattr(self.task,stage), horizon=5)
             for kind in ("prediction","end_to_end"):
-                task = sample(kind).model_copy(update={"horizon":5, "end_to_end_level":"hard" if kind=="end_to_end" else None})
+                task = sample(kind).model_copy(update={"horizon":5, "difficulty":"hard" if kind=="end_to_end" else None})
                 session = Session(task, None, lambda *a, **k: None)
                 set_prices(session, self.panel.assign(in_universe=True))
                 if kind == "prediction":

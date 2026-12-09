@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 
 from quant_bench.contracts import CandidateError, DataUnavailable
-from quant_bench.data.policy import BARS
+from quant_bench.data.session import BARS
 from quant_bench.data.session import Session
 from quant_bench.evaluation import evaluate
 from quant_bench.evaluation.metrics import factor_metrics
@@ -107,7 +107,7 @@ class ContinuousHistoryTests(unittest.TestCase):
             start, end = getattr(task, stage)
             dates = close.loc[str(start):str(end)].index
             first = dates[0]
-            from quant_bench.evaluation.portfolio import score
+            from quant_bench.evaluation.portfolio.backtest import score
             panel = session.history(stage)
             history = panel.close.unstack("symbol")
             signals = -history.pct_change(5, fill_method=None)

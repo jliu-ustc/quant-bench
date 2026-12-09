@@ -1,4 +1,6 @@
+import os
 import tempfile
+from types import SimpleNamespace
 import unittest
 from pathlib import Path
 
@@ -6,10 +8,10 @@ import numpy as np
 import pandas as pd
 
 from quant_bench.contracts import Task
-from quant_bench.evaluation.allocation import AllocationMonitor, RiskHistory
-from quant_bench.evaluation.allocation_controls import allocate
-from quant_bench.evaluation.allocation_signals import build
-from quant_bench.evaluation.portfolio import score
+from quant_bench.evaluation.portfolio.allocation import AllocationMonitor, RiskHistory
+from quant_bench.evaluation.portfolio.controls import allocate
+from quant_bench.evaluation.portfolio.allocation import build
+from quant_bench.evaluation.portfolio.backtest import score
 from quant_bench.evaluation.drivers.portfolio_risk import ANNUAL_SESSIONS, SHRINKAGE, RiskEstimate, fit_risk
 from quant_bench.walk_forward import aggregate, expand
 
@@ -28,14 +30,14 @@ def market(days=95):
 class AllocationTests(unittest.TestCase):
     def test_trial_applies_each_quarter_allowance_independently(self):
         from unittest.mock import patch
-        from quant_bench.evaluation.allocation import score_trial
+        from quant_bench.evaluation.portfolio.allocation import score_trial
         task = Task.load("tasks/portfolio/portfolio_us_1d_hard/task.yaml")
         windows = []
         def evaluate(contract, session, bundle, image, stage, deadline):
             windows.append(tuple(map(str, contract.validation)))
             compliant = len(windows) == 1
             return dict(portfolio_utility=.04 if compliant else 0., raw_utility=.04, risk_qualified=compliant)
-        with patch("quant_bench.evaluation.allocation.score_portfolio", side_effect=evaluate):
+        with patch("quant_bench.evaluation.portfolio.allocation.score_portfolio", side_effect=evaluate):
             out = score_trial(task, None, None, None, float("inf"))
         self.assertEqual(windows, [("2025-01-01", "2025-03-31"), ("2025-04-01", "2025-06-30")])
         self.assertAlmostEqual(out["portfolio_utility"], .02)
@@ -138,8 +140,64 @@ class AllocationTests(unittest.TestCase):
         monitor.rows=[(1,0,None,0.)]
         self.assertEqual(monitor.result([100,100,100],None)["portfolio_utility"],0)
 
+    def test_list_rank_and_unassisted_inputs_follow_decision_date(self):
+        from quant_bench.evaluation.portfolio.allocation import allocation_inputs
+        from quant_bench.contracts import CandidateError
+        bars, dates = market()
+        task = Task.load("tasks/portfolio/portfolio_us_5d_easy/task.yaml")
+        task.holding_list.count = 2
+        bars.loc[("A", dates[40]), "in_universe"] = False
+        required, ranks = allocation_inputs(task, bars)
+        self.assertIsNone(ranks)
+        self.assertEqual(list(required.columns[required.loc[dates[40]]]), ["B", "C"])
+        bounds = (dates[35].date(), dates[48].date())
+        def run(strategy):
+            return score(strategy, bars, bounds, task.portfolio, holding_list=required,
+                         minimum_weight=.01, rebalance_every=task.rebalance_sessions)
+        with self.assertRaises(CandidateError):
+            run(lambda *args: {})
+        with self.assertRaises(CandidateError):
+            run(lambda *args: {"D": .02})
+        observed = []
+        def legal(day, state, rules, signals):
+            observed.append(day)
+            return dict.fromkeys(state["weights"], .02)
+        run(legal)
+        self.assertEqual(observed, list(dates[[35,40,45]]))
+        task = Task.load("tasks/portfolio/portfolio_us_1d_medium/task.yaml")
+        _, ranks = allocation_inputs(task,bars)
+        self.assertTrue(ranks.iloc[:20].isna().all().all())
+        changed = bars.copy()
+        changed.loc[changed.index.get_level_values("date") > dates[40], "close"] = 900
+        pd.testing.assert_frame_equal(allocation_inputs(task, changed)[1].loc[:dates[40]], ranks.loc[:dates[40]])
+        self.assertEqual(allocation_inputs(Task.load("tasks/portfolio/portfolio_us_1d_hard/task.yaml"), bars), (None,None))
+
+    @unittest.skipUnless(os.getenv("QUANT_BENCH_DOCKER_TESTS") == "1", "requires Docker")
+    def test_both_markets_grade_each_input_contract_in_docker(self):
+        from quant_bench.evaluation import score_submission
+        bars, dates = market()
+        bars = bars.assign(high=bars.close*1.01, low=bars.close*.99)
+        bounds = dates[70].date(), dates[82].date()
+        for market_name in ("cn", "us"):
+            for level in ("easy", "medium", "hard"):
+                with self.subTest(market=market_name, difficulty=level):
+                    task = Task.load(f"tasks/portfolio/portfolio_{market_name}_5d_{level}/task.yaml")
+                    task.validation = bounds
+                    task.test = bounds
+                    session = SimpleNamespace(history=lambda stage: bars, confirmed_open_halt=None)
+                    folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+                    folder.chmod(0o755)
+                    check = ("assert signals and min(signals.values()) == 1"
+                             if level == "medium" else "assert signals is None")
+                    (folder/"strategy.py").write_text(
+                        "def compute_weights(as_of_date,history,portfolio,constraints,signals=None):\n"
+                        f"    {check}\n    return dict.fromkeys(portfolio['weights'], 0.02)\n")
+                    for stage in ("validation", "test"):
+                        result = score_submission(task, session, folder, "quant-bench-research:2", stage)
+                        self.assertTrue(np.isfinite(result["portfolio_utility"]))
+                        self.assertTrue(np.isfinite(result["benchmark_utility"]))
+
     def test_signal_train_embargo_and_full_tail(self):
-        from types import SimpleNamespace
         panel,dates=market(190)
         task=Task.load("tasks/portfolio/portfolio_us_5d_easy/task.yaml")
         task.train=(dates[0].date(),dates[124].date())

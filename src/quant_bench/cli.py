@@ -8,8 +8,7 @@ from .contracts import DataConflict, DataUnavailable
 
 
 def _handle_snapshot(args, parser):
-    from quant_bench.data.snapshot.build import build_snapshot, snapshot_info, update_snapshot
-    from quant_bench.data.corpus import enrich_snapshot_corpus
+    from .data.snapshot.verify import snapshot_info
     from .data.snapshot import materialize_cutoff_view, verify_snapshot
 
     def log(msg):
@@ -17,10 +16,11 @@ def _handle_snapshot(args, parser):
 
     try:
         if args.snapshot_action == "split-research":
-            from quant_bench.data.corpus import split_research
+            from quant_bench.collect.corpus import split_research
             print(json.dumps(split_research(args.base, args.output), ensure_ascii=False, indent=2))
             return
         if args.snapshot_action == "build":
+            from quant_bench.collect.snapshot import build_snapshot
             sources = [s.strip() for s in args.corpus_sources.split(",") if s.strip()] if args.corpus_sources else None
             audit = build_snapshot(
                 output_dir=args.output,
@@ -60,6 +60,7 @@ def _handle_snapshot(args, parser):
             print(json.dumps(audit, ensure_ascii=False, indent=2))
             return
         if args.snapshot_action == "update":
+            from quant_bench.collect.snapshot import update_snapshot
             audit = update_snapshot(
                 base_dir=args.base,
                 output_dir=args.output,
@@ -73,6 +74,7 @@ def _handle_snapshot(args, parser):
             print(json.dumps(audit, ensure_ascii=False, indent=2))
             return
         if args.snapshot_action == "enrich-corpus":
+            from quant_bench.collect.corpus import enrich_snapshot_corpus
             srcs = tuple(s.strip() for s in args.sources.split(",") if s.strip())
             res = enrich_snapshot_corpus(
                 args.snapshot,
@@ -107,6 +109,8 @@ def main():
     papers.add_argument("--base", type=Path, help="Existing corpus to preserve other paper sources")
     papers.add_argument("--config", type=Path, default=Path("run.yaml"))
     papers.add_argument("--activate", action="store_true", help="Verify the collected corpus and update research.papers in the configuration")
+    collect = sub.add_parser("collect", help="Build a self-contained snapshot from a YAML configuration")
+    collect.add_argument("--config", type=Path, required=True)
     run = sub.add_parser("run", help="Run the experiment matrix with Harbor")
     run.add_argument("--config", type=Path, default=Path("run.yaml"))
     attribution = sub.add_parser("factor-returns", help="Report auxiliary net and benchmark returns for a frozen factor")
@@ -172,8 +176,15 @@ def main():
 
     if args.command == "gateway":
         return mcp_server.start(args)
+    if args.command == "collect":
+        from .collect.snapshot import collect_config
+        try:
+            print(json.dumps(collect_config(args.config), ensure_ascii=False, indent=2))
+        except (ValueError, OSError, DataConflict, DataUnavailable, RuntimeError) as exc:
+            parser.exit(2, f"collect failed: {exc}\n")
+        return
     if args.command == "papers":
-        from quant_bench.data.papers.paper_library import run as run_papers
+        from quant_bench.collect.papers import run as run_papers
         try:
             run_papers(args)
         except (OSError, ValueError, RuntimeError) as exc:
@@ -183,18 +194,12 @@ def main():
         _handle_snapshot(args, parser)
         return
     if args.command == "factor-returns":
-        from .evaluation.factor_returns import trial_returns
+        from .evaluation.factor.mining import trial_returns
         print(json.dumps(trial_returns(args.trial, args.trading_task), ensure_ascii=False))
         return
     if args.command == "grade":
         from .grading import grade_trial
-        result = grade_trial(args.trial, refresh_summary=False)
-        if result["status"] != "infrastructure_failure":
-            from .harbor.summary import refresh_completed_trial
-            refresh_completed_trial(args.trial)
-        from .harbor.summary import refresh
-        if (args.trial.resolve().parent.parent / "experiment.json").is_file():
-            refresh(args.trial.resolve().parent.parent)
+        result = grade_trial(args.trial)
         print(json.dumps(result, ensure_ascii=False))
         if result["status"] == "infrastructure_failure":
             raise SystemExit(1)

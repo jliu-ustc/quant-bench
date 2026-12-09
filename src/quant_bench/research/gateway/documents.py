@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from quant_bench.data.policy import research_visible
+from quant_bench.data.session import research_visible
 from quant_bench.research.gateway.cache import canonical_doc_key
 
 

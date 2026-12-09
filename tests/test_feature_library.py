@@ -8,7 +8,7 @@ from qlib.contrib.data.loader import Alpha158DL
 
 from quant_bench.contracts import Task
 from quant_bench.data.session import Session
-from quant_bench.evaluation.factor import formula
+from quant_bench.evaluation.factor.expressions import formula
 from quant_bench.factor_library import FactorLibrary, POLICY, definition, read, save
 from quant_bench.report import fingerprint, summarize_usage
 from quant_bench.runner import Run

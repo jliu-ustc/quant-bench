@@ -72,7 +72,7 @@ def calls(kind, market, direct):
 
 def diagnosis_fixture(task):
     """Offline answer key confined to the simulated provider, never the task package."""
-    from quant_bench.evaluation.audit_reference import public_case, reference_sources
+    from quant_bench.evaluation.diagnosis.scenarios import public_case, reference_sources
     if task.diagnosis == "audit" and task.diagnosis_rules.difficulty != "easy":
         from audit_acceptance import fixture, tasks
         files = fixture(task, tasks())
