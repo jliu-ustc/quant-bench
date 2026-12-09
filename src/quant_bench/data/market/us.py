@@ -47,14 +47,60 @@ YAHOO_ALIAS = {
     "BLL": "BALL", "MMC": "MRSH", "BK": "BNY", "RE": "EG", "JEC": "J",
     "TMK": "GL", "BHGE": "BKR", "CTL": "LUMN",
 }
-# Limit reused/renamed tickers to the relevant issuer, not all post-merger history.
-# An index entry date is NOT a listing date. Ordinary entrants retain pre-entry history.
-IDENTITY_WINDOW = set("""
-    ABC ANSS ANTM APC ARNC BBT BLL BHGE BK CBS CDAY COG CTL CTRA DAY DD DISCA DISCK DOC
-    DWDP ECHO FB FI FISV FLT GEN HCP HRS INFO JEC LB LLL MMC NFX NLOK PARA PEAK PKI PSKY
-    RE RTN SBNY SIVB SKYD STI SYMC TMK UTX VIAB VIAC WLTW FRC HWM J RTX TFC BKR BNY
-    ELV BALL WTW GL COR CPAY META MRSH RVTY EG LHX WBD LUMN VTRS BBWI VMRK
-""".split())
+# Vendor histories can span ticker changes. These windows select the dated ticker
+# series, independently of the requested universe. None denotes an open boundary.
+TICKER_INTERVALS = {
+    "ABC": ((None, '2023-08-29'),),
+    "ANTM": ((None, '2022-06-27'),),
+    "ARNC": ((None, '2020-03-31'),),
+    "BALL": (('2022-05-10', None),),
+    "BBT": ((None, '2019-12-06'),),
+    "BBWI": (('2021-08-03', None),),
+    "BHGE": ((None, '2019-10-17'),),
+    "BK": ((None, '2026-05-20'),),
+    "BKR": (('2019-10-18', None),),
+    "BLL": ((None, '2022-05-09'),),
+    "BNY": (('2026-05-21', None),),
+    "COR": (('2023-08-30', None),),
+    "CPAY": (('2024-03-25', None),),
+    "CTL": ((None, '2020-09-17'),),
+    "DOC": (('2024-03-04', None),),
+    "EG": (('2023-07-10', None),),
+    "ELV": (('2022-06-28', None),),
+    "FB": ((None, '2022-06-08'),),
+    "FI": (('2023-06-07', '2025-11-10'),),
+    "FISV": ((None, '2023-06-06'), ('2025-11-11', None)),
+    "FLT": ((None, '2024-03-22'),),
+    "GEN": (('2022-11-08', None),),
+    "GL": (('2019-08-08', None),),
+    "HCP": ((None, '2019-11-04'),),
+    "HRS": ((None, '2019-06-28'),),
+    "HWM": (('2020-04-01', None),),
+    "J": (('2019-12-10', None),),
+    "JEC": ((None, '2019-12-09'),),
+    "LB": ((None, '2021-08-02'),),
+    "LHX": (('2019-07-01', None),),
+    "LUMN": (('2020-09-18', None),),
+    "META": (('2022-06-09', None),),
+    "MMC": ((None, '2026-01-13'),),
+    "MRSH": (('2026-01-14', None),),
+    "NLOK": (('2019-11-05', '2022-11-07'),),
+    "PARA": (('2022-02-17', '2025-08-06'),),
+    "PEAK": (('2019-11-05', '2024-03-01'),),
+    "PKI": ((None, '2023-05-15'),),
+    "PSKY": (('2025-08-07', '2026-10-05'),),
+    "RE": ((None, '2023-07-07'),),
+    "RTX": (('2020-04-03', None),),
+    "RVTY": (('2023-05-16', None),),
+    "SKYD": (('2026-10-06', None),),
+    "SYMC": ((None, '2019-11-04'),),
+    "TFC": (('2019-12-09', None),),
+    "TMK": ((None, '2019-08-07'),),
+    "UTX": ((None, '2020-04-02'),),
+    "VIAC": (('2019-12-05', '2022-02-16'),),
+    "WLTW": ((None, '2022-01-07'),),
+    "WTW": (('2022-01-10', None),),
+}
 # Snapshot key, trading symbol at the time, and vendor lookup key can differ.
 # Never use the new Fox's when-issued prices for the old issuer.
 QUIVER_WINDOWS = {
@@ -86,38 +132,65 @@ def _membership():
     return pd.read_csv(CONSTITUENTS, parse_dates=["start_date", "end_date"])
 
 
+def _exchange_days(start_date, end_date):
+    import exchange_calendars as xc
+    start, end = pd.Timestamp(start_date), pd.Timestamp(end_date)
+    if start > end:
+        raise ValueError("Expected start <= end")
+    days = xc.get_calendar("XNYS", start=start - pd.Timedelta(days=10),
+                           end=end + pd.Timedelta(days=10)).sessions_in_range(start, end)
+    if not len(days):
+        raise ValueError("No exchange sessions in the requested interval")
+    return days.tz_localize(None)
+
+
+def get_index_members(index, start_date, end_date):
+    """Return historical constituent intervals for the requested US index."""
+    if str(index).strip().lower() != "sp500":
+        raise ValueError(f"Unsupported US index: {index}")
+    days = _exchange_days(start_date, end_date)
+    if days[0] < pd.Timestamp(FIRST) or days[-1] > pd.Timestamp(LAST):
+        raise ValueError(f"Bundled S&P 500 history covers {FIRST} through {LAST}; supply a constituent CSV for this period")
+    return _clip_members(_membership(), days)
+
+
+def _clip_members(frame, days):
+    lo, hi = days[0], days[-1]
+    frame = frame[(frame.start_date <= hi) & (frame.end_date >= lo)].copy()
+    active = np.zeros(len(days)+1,dtype=int)
+    np.add.at(active, days.searchsorted(frame.start_date), 1)
+    np.add.at(active, days.searchsorted(frame.end_date,side="right"), -1)
+    if (np.cumsum(active)[:-1] == 0).any():
+        raise ValueError("membership intervals leave an exchange session without constituents")
+    frame["start_date"] = frame.start_date.clip(lower=lo)
+    frame["end_date"] = frame.end_date.clip(upper=hi)
+    return frame.assign(market="us", universe="sp500")
+
+
+def _csv_members(path, days):
+    frame = pd.read_csv(path, parse_dates=["start_date", "end_date"])
+    if frame[["symbol","start_date","end_date"]].isna().any().any():
+        raise ValueError("membership intervals require symbol, start_date and end_date")
+    frame["symbol"] = frame.symbol.str.strip().str.upper()
+    if not frame.symbol.str.fullmatch(r"[A-Z][A-Z0-9.-]{0,14}").all() or (frame.start_date>frame.end_date).any():
+        raise ValueError("invalid US symbol or membership interval")
+    frame = frame.sort_values(["symbol","start_date"])
+    previous = frame.groupby("symbol").end_date.shift()
+    if (previous >= frame.start_date).any():
+        raise ValueError("overlapping membership intervals for the same symbol")
+    return _clip_members(frame, days)
+
+
 def resolve_universe(spec, days):
-    """Resolve historical index intervals or a user-supplied list of US symbols."""
+    """Resolve the snapshot's membership table. Explicit symbols require no index lookup."""
     value = str(spec or "").strip()
-    is_file = value.lower().endswith(".csv")
+    if value.lower().endswith(".csv"):
+        return _csv_members(value, days)
+    if not value or value.lower() == "sp500":
+        return get_index_members("sp500", days[0], days[-1])
     tokens = [s.strip().upper() for s in value.split(",") if s.strip()]
     lo, hi = days[0], days[-1]
-    if is_file or not tokens or tokens == ["SP500"]:
-        if is_file:
-            frame = pd.read_csv(value, parse_dates=["start_date","end_date"])
-            if frame[["symbol","start_date","end_date"]].isna().any().any():
-                raise ValueError("membership intervals require symbol, start_date and end_date")
-            frame["symbol"] = frame.symbol.str.strip().str.upper()
-            if not frame.symbol.str.fullmatch(r"[A-Z][A-Z0-9.-]{0,14}").all() or (frame.start_date>frame.end_date).any():
-                raise ValueError("invalid US symbol or membership interval")
-            frame = frame.sort_values(["symbol","start_date"])
-            previous = frame.groupby("symbol").end_date.shift()
-            if (previous >= frame.start_date).any():
-                raise ValueError("overlapping membership intervals for the same symbol")
-        else:
-            if lo < pd.Timestamp(FIRST) or hi > pd.Timestamp(LAST):
-                raise ValueError(f"Bundled S&P 500 history covers {FIRST} through {LAST}; supply a constituent CSV for this period")
-            frame = _membership()
-        frame = frame[(frame.start_date <= hi) & (frame.end_date >= lo)].copy()
-        active = np.zeros(len(days)+1,dtype=int)
-        np.add.at(active, days.searchsorted(frame.start_date), 1)
-        np.add.at(active, days.searchsorted(frame.end_date,side="right"), -1)
-        if (np.cumsum(active)[:-1] == 0).any():
-            raise ValueError("membership intervals leave an exchange session without constituents")
-        frame["start_date"] = frame.start_date.clip(lower=lo)
-        frame["end_date"] = frame.end_date.clip(upper=hi)
-        return frame.assign(market="us", universe="sp500")
-    if any(not re.fullmatch(r"[A-Z][A-Z0-9.-]{0,14}", t) or t == "SP500" for t in tokens):
+    if not tokens or any(not re.fullmatch(r"[A-Z][A-Z0-9.-]{0,14}", t) or t == "SP500" for t in tokens):
         raise ValueError("Expected sp500 or a comma-separated US ticker list")
     return pd.DataFrame({"symbol": sorted(set(tokens)), "start_date": lo, "end_date": hi,
                          "market": "us", "universe": "custom"})
@@ -331,29 +404,29 @@ def _quiver_fill(symbol, api, bars, events, missing):
     return selected
 
 
-def _carry_rename_factors(frames):
-    """Pure ticker changes preserve the old share unit and cumulative scale."""
-    for old, new, day in RENAMES:
-        if old not in frames or new not in frames:
-            continue
-        before, after = frames[old], frames[new]
-        hit = after.index[after.date.eq(day)]
-        if not len(hit) or hit[0] == 0:
-            continue
-        i = hit[0]
-        scale = before.at[i - 1, "hfq_factor"]
-        if pd.notna(scale):
-            after.loc[i:, "hfq_factor"] *= scale
-            for field in OHLC:
-                after.loc[i:, "hfq_" + field] = after.loc[i:, "raw_" + field] * after.loc[i:, "hfq_factor"]
+def get_stock_quotes(symbol, start_date, end_date):
+    """Collect one ticker's daily market rows on the requested exchange sessions."""
+    symbol = str(symbol).strip().upper()
+    if not re.fullmatch(r"[A-Z][A-Z0-9.-]{0,14}", symbol):
+        raise ValueError("Expected one US ticker")
+    days = _exchange_days(start_date, end_date)
+    api = MarketAPI(Path(".us-cache"), days[0].date(), days[-1].date())
+    daily, _ = _stock_quotes(symbol, days, api)
+    return daily
 
 
-def build_symbol(symbol, spans, days, api):
-    member = membership_mask(spans, days)
+def _stock_quotes(symbol, days, api):
+    """Shared single-stock implementation for standalone calls and batched snapshots."""
     allowed = np.ones(len(days), bool)
-    if symbol in IDENTITY_WINDOW or symbol in {"IR", "TFCF", "TFCFA"}:
-        ref = _membership()
-        allowed = membership_mask(ref[ref.symbol == symbol], days)
+    if symbol in TICKER_INTERVALS:
+        allowed[:] = False
+        for first, last in TICKER_INTERVALS[symbol]:
+            interval = np.ones(len(days), bool)
+            if first:
+                interval &= days >= first
+            if last:
+                interval &= days <= last
+            allowed |= interval
     if symbol == "AXON":
         allowed &= days >= "2021-01-26"
     if symbol == "CZR":
@@ -377,6 +450,8 @@ def build_symbol(symbol, spans, days, api):
     suspended = np.zeros(len(days), bool)
     for stop in _stops():
         if stop["symbol"] == symbol:
+            if stop["reason"] == "merger_exit":
+                allowed &= days < stop["start_date"]
             suspended |= (days >= stop["start_date"]) & (days <= stop["end_date"])
     # An exchange notice takes precedence over stray off-session prints.
     allowed &= ~suspended
@@ -394,24 +469,23 @@ def build_symbol(symbol, spans, days, api):
     if symbol == "EW":
         paired &= days >= "2020-06-01"
     bars.loc[paired, "volume"] = s.volume[paired]
-    # Limit cross-vendor repairs to the requested universe, leaving the extra
-    # history outside its membership intervals unchanged.
+    # Reconcile vendors on every observed session, including pre-entry history.
     reported = s.amount.where(observed & s.amount.gt(0) & s.volume.gt(0))
     sina_unit = reported / s.volume
     fits = _in_range(reported / bars.volume, bars)
     # A bad Sina open/close need not invalidate independently checked turnover.
-    recovered = (member & ~vs & use_y & np.isclose(s.volume, y.volume, rtol=.01, atol=0)
+    recovered = (~vs & use_y & np.isclose(s.volume, y.volume, rtol=.01, atol=0)
                  & _in_range(sina_unit, y) & fits)
     amount = reported.where((vs & fits) | recovered)
     suspect = vs & reported.notna() & ~fits
     # If only the cross-source combination fails, retain Yahoo's entire bar.
-    conflict = member & use_y & suspect & _in_range(sina_unit, s)
+    conflict = use_y & suspect & _in_range(sina_unit, s)
     bars.loc[conflict, "volume"] = y.volume[conflict]
     events = y[["split", "div"]].copy()
     if (observed & ~use_y).any():
         sf = api.factors(symbol).reindex(days)
         events = events.where(use_y, sf, axis=0)
-    quiver = _quiver_fill(symbol, api, bars, events, member & allowed & ~observed)
+    quiver = _quiver_fill(symbol, api, bars, events, allowed & ~observed)
     observed |= quiver
     # One Bemis share was exchanged for 5.1 Amcor shares on the first AMCR session.
     if symbol == "AMCR" and pd.Timestamp("2019-06-11") in days:
@@ -421,6 +495,14 @@ def build_symbol(symbol, spans, days, api):
     if symbol in ISSUER_STARTS:
         boundary = ISSUER_STARTS[symbol]
         factor.loc[boundary:] = adjustment(bars.close.loc[boundary:], events.loc[boundary:])
+    for old, new, effective in RENAMES:
+        if new != symbol or not (days[0] < pd.Timestamp(effective) <= days[-1]):
+            continue
+        # The predecessor can contribute a scale even when the caller asks only for the new ticker.
+        previous, _ = _stock_quotes(old, days[days < effective], api)
+        scale = previous.hfq_factor.iloc[-1]
+        if pd.notna(scale):
+            factor.loc[effective:] *= scale
     daily = pd.DataFrame({"market": "us", "symbol": symbol, "date": days,
                           **{"raw_" + c: bars[c].to_numpy() for c in OHLC},
                           "volume": bars.volume.to_numpy(), "amount": amount.to_numpy(),
@@ -429,13 +511,13 @@ def build_symbol(symbol, spans, days, api):
                           "no_price_limit": True, "suspended": suspended,
                           "source_row_missing": ~observed.to_numpy()})
     reason = np.select(
-        [suspended, ~allowed, ~observed & ~member, ~observed & (s.volume.eq(0) | y.volume.eq(0)),
+        [suspended, ~allowed, ~observed & (s.volume.eq(0) | y.volume.eq(0)),
          ~observed & s.volume.gt(0), ~observed, quiver, conflict, suspect, observed & ~vs & ~recovered, amount.isna()],
-        ["confirmed_halt", "outside_ticker_window", "nonmember_no_quote", "zero_volume_placeholder",
+        ["confirmed_halt", "outside_ticker_window", "zero_volume_placeholder",
          "invalid_ohlc", "no_verified_quote", "quiver_no_amount", "turnover_source_conflict", "turnover_outside_range",
          "no_matching_sina_bar", "turnover_absent"],
         default="complete")
-    stats = pd.DataFrame({"member": member, "reason": reason, "yahoo": use_y.to_numpy(),
+    stats = pd.DataFrame({"reason": reason, "yahoo": use_y.to_numpy(),
                           "quiver": quiver.to_numpy()})
     return daily, stats
 
@@ -499,27 +581,22 @@ def collect_snapshot(*, start_date, end_date, output_dir, universe_spec=None, ca
                      progress_cb=None, client=None, parent_snapshot_sha256=None):
     import exchange_calendars as xc
 
-    start, end = pd.Timestamp(start_date), pd.Timestamp(end_date)
-    if start > end or workers < 1:
-        raise ValueError("Expected start <= end and positive workers")
-    days = xc.get_calendar("XNYS", start=start - pd.Timedelta(days=10),
-                           end=end + pd.Timedelta(days=10)).sessions_in_range(start, end)
-    if not len(days):
-        raise ValueError("No exchange sessions in the requested interval")
-    days = days.tz_localize(None)
+    if workers < 1:
+        raise ValueError("Expected positive workers")
+    days = _exchange_days(start_date, end_date)
     members = resolve_universe(universe_spec, days)
     root = Path(output_dir).resolve()
     if root.exists() and not overwrite:
         raise FileExistsError(root)
     root.parent.mkdir(parents=True, exist_ok=True)
     notify = progress_cb or (lambda msg: print(msg, flush=True))
-    api = client or MarketAPI(cache_dir or root.parent / ".us-cache", start.date(), end.date())
+    api = client or MarketAPI(cache_dir or root.parent / ".us-cache", days[0].date(), days[-1].date())
     groups = list(members.groupby("symbol", sort=True))
     symbols = [s for s, _ in groups]
     notify(f"Collecting {len(groups)} symbols on {len(days)} sessions")
     frames, audits = [], []
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        tasks = [pool.submit(build_symbol, sym, spans, days, api) for sym, spans in groups]
+        tasks = [pool.submit(_stock_quotes, symbol, days, api) for symbol in symbols]
         for k, task in enumerate(tasks, 1):
             try:
                 frame, audit = task.result()
@@ -531,10 +608,9 @@ def collect_snapshot(*, start_date, end_date, output_dir, universe_spec=None, ca
                     and members.universe.iloc[0] == "custom"):
                 raise ValueError(f"No verified quotes for {symbols[k-1]}")
             frames.append(frame)
-            audits.append(audit)
+            audits.append(audit.assign(member=membership_mask(groups[k-1][1], days)))
             if k % 50 == 0 or k == len(groups):
                 notify(f"Collected {k}/{len(groups)}")
-    _carry_rename_factors(dict(zip(symbols, frames)))
     daily = pd.concat(frames, ignore_index=True)
     flags = pd.concat(audits, ignore_index=True)
     member = flags.member
@@ -553,15 +629,15 @@ def collect_snapshot(*, start_date, end_date, output_dir, universe_spec=None, ca
             files[key] = atomic_write_parquet(staged / key, table)
         manifest = SnapshotManifest(
             snapshot_id=snapshot_id or root.name, built_at_utc=datetime.now(timezone.utc).isoformat(),
-            parent_snapshot_sha256=parent_snapshot_sha256, builder_version="2.0.2-us", source_versions={"exchange_calendars": xc.__version__},
+            parent_snapshot_sha256=parent_snapshot_sha256, builder_version="2.0.3-us", source_versions={"exchange_calendars": xc.__version__},
             provenance={"universe_spec":str(Path(universe_spec).resolve()) if str(universe_spec).lower().endswith(".csv") else universe_spec or "sp500", "timezone": "America/New_York", "currency": "USD",
                         "prices": "Yahoo Chart (split basis undone), Sina US, then verified Quiver OHLCV",
                         "quiver_windows": {k: dict(start=a, end=b, traded=t, lookup=v)
                                            for k, (a, b, t, v) in QUIVER_WINDOWS.items() if k in symbols},
                         "issuer_starts": {k: v for k, v in ISSUER_STARTS.items() if k in symbols},
-                        "renames": [list(t) for t in RENAMES if t[0] in symbols and t[1] in symbols],
+                        "renames": [list(t) for t in RENAMES if t[1] in symbols],
                         "trading_stops_sha256": sha256_file(STOPS),
-                        "volume": "Use Yahoo shares on in-universe turnover conflicts or invalid Sina bars",
+                        "volume": "Use Yahoo shares on turnover conflicts or invalid Sina bars",
                         "turnover": "Sina USD amount only; unverified values null",
                         "adjustment": "forward accumulation of split and cash ex-date ratios",
                         "membership": "fja05680/sp500 history plus dated S&P and issuer notices"

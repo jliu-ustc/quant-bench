@@ -1,6 +1,7 @@
 import json
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 import numpy as np
@@ -102,7 +103,7 @@ class USCollectorTest(unittest.TestCase):
             return q.iloc[fill].assign(event=event)
 
         api.quiver = quiver
-        frame, stats = us.build_symbol(symbol, us.resolve_universe(symbol, days), days, api)
+        frame, stats = us._stock_quotes(symbol, days, api)
         self.assertEqual(stats.quiver.sum(), len(fill))
         self.assertTrue(frame.amount.isna().all())
         self.assertFalse(frame.source_row_missing.any())
@@ -126,21 +127,22 @@ class USCollectorTest(unittest.TestCase):
         y = pd.DataFrame(40., columns=us.FIELDS, index=days).assign(split=1., div=[0., 1.])
         api.yahoo = lambda _: y
         api.quiver = lambda name: pd.DataFrame(51.36, columns=us.FIELDS, index=days[:1]) if name=="TFCFA" else None
-        frame, stats = us.build_symbol("FOXA", us.resolve_universe("FOXA", days), days, api)
+        frame, stats = us._stock_quotes("FOXA", days, api)
         self.assertEqual(stats.quiver.to_list(), [True, False])
         np.testing.assert_allclose(frame.hfq_close, [51.36, 40.])
 
     def test_plain_rename_carries_factor(self):
-        days = pd.to_datetime(["2019-10-17", "2019-10-18", "2019-10-21"])
-        bkr = self._transition("BKR", "BKR", ["2019-10-18", "2019-10-21"], [21.77, 22.12], [0])
-        bkr = bkr.set_index("date").reindex(days).rename_axis("date").reset_index()
-        old = pd.DataFrame({"hfq_factor": [1.02, np.nan, np.nan]})
-        us._carry_rename_factors({"BKR": bkr, "BHGE": old})
-        np.testing.assert_allclose(bkr.hfq_close[1:], np.array([21.77, 22.12])*1.02)
+        days = pd.to_datetime(["2019-10-16", "2019-10-17", "2019-10-18", "2019-10-21"])
+        api = Fixture(days)
+        quotes = pd.DataFrame(10., columns=us.FIELDS, index=days).assign(split=1., div=[0., 1., 0., 0.])
+        api.yahoo = lambda _: quotes.copy()
+        with patch.object(us, "_membership", side_effect=AssertionError("unexpected index lookup")):
+            bkr, _ = us._stock_quotes("BKR", days, api)
+        np.testing.assert_allclose(bkr.hfq_factor, [np.nan, np.nan, 10/9, 10/9])
 
     def test_stop_overrides_stray_trades_and_clips_to_sessions(self):
         days = pd.to_datetime(["2020-05-08", "2020-05-11", "2020-05-12", "2020-05-13"])
-        frame, _ = us.build_symbol("AGN", us.resolve_universe("AGN", days), days, Fixture(days))
+        frame, _ = us._stock_quotes("AGN", days, Fixture(days))
         self.assertEqual(frame.suspended.to_list(), [False, True, False, False])
         self.assertTrue(frame.loc[1, ["raw_close", "hfq_close", "volume", "amount", "hfq_factor"]].isna().all())
         self.assertEqual(us._halts(["AGN"], days[1:]).iloc[0].reason, "merger_exit")
@@ -149,11 +151,11 @@ class USCollectorTest(unittest.TestCase):
     def test_recycled_identity_and_halts(self):
         dates = pd.to_datetime(["2019-01-02", "2021-12-09", "2023-03-13", "2023-03-14"])
         fixture = Fixture(dates)
-        frame, _ = us.build_symbol("HCP", us.resolve_universe("HCP", dates), dates, fixture)
+        frame, _ = us._stock_quotes("HCP", dates, fixture)
         self.assertTrue(frame.source_row_missing.all())
         self.assertFalse(frame.suspended.any())
         fixture.sina = lambda symbol: us.empty_quotes()
-        frame, _ = us.build_symbol("SBNY", us.resolve_universe("SBNY", dates), dates, fixture)
+        frame, _ = us._stock_quotes("SBNY", dates, fixture)
         self.assertEqual(frame.suspended.to_list(), [False, False, True, True])
 
     def test_conflicting_turnover_keeps_yahoo_prices_and_shares(self):
@@ -167,7 +169,7 @@ class USCollectorTest(unittest.TestCase):
         y.loc[self.days[-1], us.OHLC] = [74., 75., 73., 74.]
         fixture.sina = lambda symbol: s
         fixture.yahoo = lambda symbol: y
-        frame, stats = us.build_symbol("TEST", us.resolve_universe("TEST", self.days), self.days, fixture)
+        frame, stats = us._stock_quotes("TEST", self.days, fixture)
         self.assertEqual(stats.reason.to_list(), ["turnover_source_conflict"] * 2
                          + ["turnover_outside_range", "complete"])
         np.testing.assert_allclose(frame.volume, [2620800, 2620800, 10009, 10009])
@@ -184,13 +186,50 @@ class USCollectorTest(unittest.TestCase):
         y.loc[:, us.FIELDS] = [141., 144.47, 140.78, 143., 918400.]
         fixture.sina = lambda symbol: s
         fixture.yahoo = lambda symbol: y
-        frame, stats = us.build_symbol("TEST", us.resolve_universe("TEST", self.days), self.days, fixture)
+        frame, stats = us._stock_quotes("TEST", self.days, fixture)
         np.testing.assert_allclose(frame.amount, [132329000., np.nan, np.nan, np.nan])
         np.testing.assert_allclose(frame.volume, y.volume)
         self.assertEqual(stats.reason.to_list(), ["complete"] + ["no_matching_sina_bar"] * 3)
-        spans = us.resolve_universe("TEST", self.days[1:])
-        outside, _ = us.build_symbol("TEST", spans, self.days, fixture)
-        self.assertTrue(outside.amount.isna().all())
+
+    def test_index_selection_direct_symbol_and_pre_entry_fallback_match(self):
+        days = pd.bdate_range("2023-06-05", periods=4)
+        membership = pd.DataFrame({"symbol": ["AAPL", "CTRA"],
+                                   "start_date": [days[0], days[1]], "end_date": [days[-1]] * 2})
+        api = Fixture(days)
+        sina = api.sina
+        api.sina = lambda symbol: sina(symbol).drop(days[0]) if symbol == "CTRA" else sina(symbol)
+        api.quiver = lambda symbol: pd.DataFrame(13., index=days[:1], columns=us.FIELDS).assign(event="")
+        opts = dict(start_date=days[0], end_date=days[-1], workers=1, client=api)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch.object(us, "_membership", return_value=membership):
+                indexed = us.collect_snapshot(**opts, universe_spec="sp500", output_dir=root/"index")
+            with patch.object(us, "_membership", side_effect=AssertionError("unexpected index lookup")):
+                us.collect_snapshot(**opts, universe_spec="CTRA", output_dir=root/"direct")
+                with patch.object(us, "MarketAPI", return_value=api):
+                    single = us.get_stock_quotes("CTRA", days[0], days[-1])
+            def labels(frame):
+                return frame.astype({"symbol": "string", "market": "string"})
+
+            def read(path):
+                frame = pd.read_parquet(path/"market/market_daily.parquet")
+                return labels(frame.loc[frame.symbol == "CTRA"].reset_index(drop=True))
+            a, b = read(root/"index"), read(root/"direct")
+            pd.testing.assert_frame_equal(a, b, check_exact=True)
+            # Parquet dates are stored as date32; normalize that serialization detail only.
+            single["date"] = single.date.dt.date
+            pd.testing.assert_frame_equal(a, labels(single), check_exact=True)
+            self.assertEqual(a.raw_close.iloc[0], 13.)
+            self.assertEqual(indexed["coverage"]["all"]["quiver_bars"], 1)
+            self.assertEqual(indexed["coverage"]["members"]["quiver_bars"], 0)
+
+    def test_explicit_meta_outside_bundled_index_dates(self):
+        days = pd.bdate_range("2026-12-01", periods=4)
+        with patch.object(us, "_membership", side_effect=AssertionError("unexpected index lookup")), \
+             patch.object(us, "MarketAPI", return_value=Fixture(days)):
+            rows = us.get_stock_quotes("META", days[0], days[-1])
+        self.assertFalse(rows.source_row_missing.any())
+        self.assertEqual(len(rows), 4)
 
     def test_complete_snapshot_no_synthetic_amount(self):
         with tempfile.TemporaryDirectory() as tmp:
