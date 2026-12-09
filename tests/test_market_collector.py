@@ -4,8 +4,12 @@ import tempfile
 import unittest
 from datetime import date
 from pathlib import Path
+from unittest.mock import Mock, patch
 
+import pandas as pd
 import pyarrow.parquet as pq
+
+from quant_bench.data.market import cn
 
 from quant_bench.contracts import DataUnavailable
 from quant_bench.data.snapshot.build import build_snapshot
@@ -15,6 +19,32 @@ from test_snapshot_store import SyntheticBaoStockClient
 
 
 class MarketCollectorTests(unittest.TestCase):
+    def test_index_snapshot_and_direct_quotes_match_even_before_admission(self):
+        client = SyntheticBaoStockClient()
+        client.close = Mock()
+        start, admitted, end = date(2024, 8, 1), date(2024, 8, 5), date(2024, 8, 8)
+        members = pd.DataFrame([
+            dict(market="cn", universe="csi300", symbol="sh600036", start_date=start, end_date=end),
+            dict(market="cn", universe="csi300", symbol="sh600000", start_date=admitted, end_date=end),
+        ])
+        client.resolve_exact_index_membership = Mock(return_value=members)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(cn, "BaoStockClient", return_value=client):
+            with patch.object(client, "fetch_stock_basic", side_effect=AssertionError("unexpected stock query")):
+                pd.testing.assert_frame_equal(cn.get_index_members("csi300", start, end), members)
+            out = Path(tmp) / "index"
+            collect_snapshot(output_dir=out, start_date=start, end_date=end, universe_spec="csi300", client=client)
+            stored = pq.read_table(out / "market/market_daily.parquet").to_pandas()
+            expected = stored.loc[stored.symbol == "sh600000"].reset_index(drop=True)
+            client.resolve_exact_index_membership.side_effect = AssertionError("unexpected index lookup")
+            direct = cn.get_stock_quotes("600000", start, end)
+            # Parquet dictionary-encodes these two identifiers.
+            expected = expected.astype({key: direct[key].dtype for key in ("market", "symbol")})
+            pd.testing.assert_frame_equal(direct, expected, check_exact=True)
+            self.assertLess(direct.date.min(), admitted)
+            single = cn.get_stock_quotes("sh600000", admitted, admitted)
+            pd.testing.assert_frame_equal(single, direct.loc[direct.date == admitted].reset_index(drop=True),
+                                          check_exact=True)
+
     def test_workers_must_be_serial_one(self):
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaisesRegex(ValueError, "workers must be 1"):

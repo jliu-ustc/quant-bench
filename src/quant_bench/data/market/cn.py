@@ -13,8 +13,11 @@ import gzip
 import importlib.metadata
 import json
 import math
+import re
 import shutil
 import sqlite3
+from contextlib import closing
+from dataclasses import dataclass
 from datetime import date, datetime, time as dt_time, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
@@ -134,44 +137,72 @@ def fetch_trade_calendar(client: BaoStockClient, start_date: date, end_date: dat
         ),
     )
     days = sorted({date.fromisoformat(r[0][:10]) for r in rows if len(r) >= 2 and str(r[1]) == "1"})
-    if len(days) < 2:
-        raise DataUnavailable(f"BaoStock returned fewer than 2 trading days for {start_date}..{end_date}")
+    if not days:
+        raise DataUnavailable(f"BaoStock returned no trading days for {start_date}..{end_date}")
     return days
 
 
-def resolve_universe(
-    client: BaoStockClient,
-    universe_spec: str,
-    start_date: date,
-    end_date: date,
-    trade_dates: list[date],
-    cache_dir: Path | None,
-    *,
-    apply_official_notices: bool = True,
-) -> tuple[pd.DataFrame, list[str], str, list[dict]]:
+def _date_range(start_date, end_date):
+    start = date.fromisoformat(str(start_date))
+    end = date.fromisoformat(str(end_date))
+    if start > end:
+        raise ValueError("Expected start_date <= end_date")
+    return start, end
+
+
+def _stock_symbol(symbol):
+    raw = str(symbol).strip().lower()
+    if not re.fullmatch(r"(?:(?:sh|sz|bj)\.?)?[0-9]{6}|[0-9]{6}\.(?:sh|sz|bj)", raw):
+        raise ValueError(f"Expected one A-share stock code, got {symbol!r}")
+    if "." in raw:
+        exchange, digits = raw.split(".")
+        raw = digits + exchange if exchange.isdigit() else exchange + digits
+    code = normalize_symbol(raw, market="cn")
+    if not re.fullmatch(r"(?:sh|sz|bj)[0-9]{6}", code):
+        raise ValueError(f"Expected an exchange-qualified A-share code, got {symbol!r}")
+    return code
+
+
+def _index_members(index, trade_dates, client, cache_dir, apply_official_notices):
+    if index not in {"csi300", "csi500"}:
+        raise ValueError(f"Unsupported A-share index: {index}")
+    frame = client.resolve_exact_index_membership(index, trade_dates, cache_dir=cache_dir)
+    active = frame.loc[(frame.end_date >= trade_dates[0]) & (frame.start_date <= trade_dates[-1])].copy()
+    if apply_official_notices:
+        return align_constituent_changes(active, trade_dates, {}, published_index_changes())
+    return active, []
+
+
+def get_index_members(index, start_date, end_date) -> pd.DataFrame:
+    """Return historical membership intervals for csi300 or csi500."""
+    start, end = _date_range(start_date, end_date)
+    index = str(index).strip().lower()
+    with closing(BaoStockClient()) as client:
+        days = fetch_trade_calendar(client, start, end, StageCache(None))
+        members, _ = _index_members(index, days, client, None, True)
+        return members
+
+
+def resolve_universe(client, universe_spec, start_date, end_date, trade_dates, cache_dir,
+                     *, apply_official_notices=True):
     tokens = [t.strip().lower() for t in universe_spec.replace(",", "+").split("+") if t.strip()]
     if not tokens:
         raise ValueError("universe_spec cannot be empty")
+    if any(t in {"csi300", "csi500"} for t in tokens):
+        if not all(t in {"csi300", "csi500"} for t in tokens):
+            raise ValueError("Supply index names or explicit stock codes separately")
+        frames, notices = [], []
+        for index in dict.fromkeys(tokens):
+            frame, applied = _index_members(index, trade_dates, client, cache_dir, apply_official_notices)
+            frames.append(frame)
+            notices.extend(applied)
+        active = pd.concat(frames, ignore_index=True)
+        return active, sorted(active.symbol.unique()), "point_in_time_baostock_exact", notices
 
-    if all(t in {"csi300", "csi500"} for t in tokens):
-        frames = [
-            client.resolve_exact_index_membership(uni, trade_dates, cache_dir=cache_dir)
-            for uni in tokens
-        ]
-        merged = pd.concat(frames, ignore_index=True)
-        active = merged.loc[(merged["end_date"] >= start_date) & (merged["start_date"] <= end_date)].copy()
-        applied: list[dict] = []
-        if apply_official_notices:
-            active, applied = align_constituent_changes(active, trade_dates, {}, published_index_changes())
-        symbols = sorted(active["symbol"].unique().tolist())
-        return active, symbols, "point_in_time_baostock_exact", applied
-
-    symbols = sorted({normalize_symbol(t, market="cn") for t in tokens})
+    symbols = sorted({_stock_symbol(t) for t in tokens})
     membership = pd.DataFrame(
-        [
-            {"universe": "custom", "market": "cn", "symbol": sym, "start_date": start_date, "end_date": end_date}
-            for sym in symbols
-        ]
+        [{"universe": "custom", "market": "cn", "symbol": sym, "start_date": start_date, "end_date": end_date}
+         for sym in symbols]
     )
     return membership, symbols, "explicit_universe", []
 
@@ -333,6 +364,153 @@ def collapse_suspension_intervals(symbol: str, dates: pd.DatetimeIndex, suspende
     return rows
 
 
+@dataclass
+class _StockQuotes:
+    daily: pd.DataFrame
+    metadata: list[dict]
+    delist_date: date | None
+    suspensions: list[dict]
+    st_days: int
+    ipo_days: int
+    exchange_event_days: int
+
+
+def get_stock_quotes(symbol, start_date, end_date) -> pd.DataFrame:
+    """Return one stock's daily rows over the requested trading dates."""
+    sym = _stock_symbol(symbol)
+    start, end = _date_range(start_date, end_date)
+    cache = StageCache(None)
+    with closing(BaoStockClient()) as client:
+        days = fetch_trade_calendar(client, start, end, cache)
+        dates = pd.DatetimeIndex(days)
+        return _stock_quotes(sym, start, end, dates, client, cache, True).daily
+
+
+def _stock_quotes(sym, start_d, end_d, dates, bs_client, cache, derive_price_limits):
+    info = bs_client.fetch_stock_basic(sym, cache_dir=cache.directory) or {}
+    list_d = _parse_optional_date(info.get("ipo_date"))
+    delist_d = _parse_optional_date(info.get("out_date"))
+
+    raw_rows = fetch_raw_bars(bs_client, sym, start_d, end_d, cache)
+    hfq_rows = fetch_hfq_bars(bs_client, sym, start_d, end_d, cache)
+    fac_rows = fetch_hfq_factors(bs_client, sym, end_d, cache)
+
+    raw_df = pd.DataFrame(raw_rows)
+    if not raw_df.empty:
+        raw_df.index = pd.DatetimeIndex(pd.to_datetime(raw_df.pop("date"))).normalize()
+        raw_df = raw_df[~raw_df.index.duplicated(keep="last")].sort_index()
+    else:
+        raw_df = pd.DataFrame(index=pd.DatetimeIndex([], name="date"))
+
+    hfq_df = pd.DataFrame(hfq_rows)
+    if not hfq_df.empty:
+        hfq_df.index = pd.DatetimeIndex(pd.to_datetime(hfq_df.pop("date"))).normalize()
+        hfq_df = hfq_df[~hfq_df.index.duplicated(keep="last")].sort_index()
+    else:
+        hfq_df = pd.DataFrame(index=pd.DatetimeIndex([], name="date"))
+
+    raw_al = raw_df.reindex(dates)
+    hfq_al = hfq_df.reindex(dates)
+
+    raw_open = raw_al["open"].map(_to_float) if "open" in raw_al else pd.Series(np.nan, index=dates)
+    raw_high = raw_al["high"].map(_to_float) if "high" in raw_al else pd.Series(np.nan, index=dates)
+    raw_low = raw_al["low"].map(_to_float) if "low" in raw_al else pd.Series(np.nan, index=dates)
+    raw_close = raw_al["close"].map(_to_float) if "close" in raw_al else pd.Series(np.nan, index=dates)
+    preclose = raw_al["preclose"].map(_to_float) if "preclose" in raw_al else pd.Series(np.nan, index=dates)
+    volume = raw_al["volume"].map(_to_float) if "volume" in raw_al else pd.Series(np.nan, index=dates)
+    amount = raw_al["amount"].map(_to_float) if "amount" in raw_al else pd.Series(np.nan, index=dates)
+    tradestatus = (
+        pd.to_numeric(raw_al["tradestatus"], errors="coerce")
+        if "tradestatus" in raw_al
+        else pd.Series(np.nan, index=dates)
+    )
+    is_st_raw = raw_al["isST"].eq("1") if "isST" in raw_al else pd.Series(False, index=dates)
+
+    hfq_open = hfq_al["open"].map(_to_float) if "open" in hfq_al else pd.Series(np.nan, index=dates)
+    hfq_high = hfq_al["high"].map(_to_float) if "high" in hfq_al else pd.Series(np.nan, index=dates)
+    hfq_low = hfq_al["low"].map(_to_float) if "low" in hfq_al else pd.Series(np.nan, index=dates)
+    hfq_close = hfq_al["close"].map(_to_float) if "close" in hfq_al else pd.Series(np.nan, index=dates)
+
+    if fac_rows:
+        fdf = pd.DataFrame(fac_rows)
+        fdf.index = pd.DatetimeIndex(pd.to_datetime(fdf["date"])).normalize()
+        fser = pd.to_numeric(fdf["hfq_factor"], errors="coerce").dropna().sort_index()
+        fser = fser[~fser.index.duplicated(keep="last")]
+        all_idx = fser.index.union(dates).sort_values()
+        hfq_factor = fser.reindex(all_idx).ffill().reindex(dates).fillna(1.0)
+    else:
+        hfq_factor = pd.Series(1.0, index=dates, dtype=float)
+
+    src_missing = pd.Series(~dates.isin(raw_df.index), index=dates, dtype=bool)
+    # The vendor can return a non-trading status record on the delisting
+    # date with every quote field empty. It carries no market observation.
+    if delist_d is not None:
+        no_quote = raw_open.isna() & raw_high.isna() & raw_low.isna() & raw_close.isna()
+        src_missing |= (dates >= pd.Timestamp(delist_d)) & tradestatus.eq(0) & no_quote & volume.fillna(0).eq(0) & amount.fillna(0).eq(0)
+    suspended = confirmed_full_day_halts(src_missing, volume, amount, tradestatus, list_d, delist_d)
+    hfq_factor = hfq_factor.where(~src_missing, np.nan)
+
+    is_st_series = is_st_raw.where(~src_missing).ffill().fillna(False).astype(bool)
+    st_days = int((is_st_series & (~src_missing) & (~suspended)).sum())
+    meta_rows = []
+    prev_st: bool | None = None
+    for ts, flag in is_st_series.items():
+        bflag = bool(flag)
+        if prev_st is None or bflag != prev_st:
+            meta_rows.append(
+                {
+                    "market": "cn",
+                    "symbol": sym,
+                    "available_at": datetime.combine(ts.date(), dt_time(9, 0, 0), SHANGHAI).isoformat(),
+                    "effective_date": ts.date(),
+                    "exchange": "SSE" if sym.startswith("sh") else ("SZSE" if sym.startswith("sz") else "BSE"),
+                    "list_date": list_d,
+                    "delist_date": delist_d,
+                    "is_st": bflag,
+                }
+            )
+            prev_st = bflag
+
+    ref_close = preclose.round(2)
+    if derive_price_limits:
+        traded_idx = dates[(~src_missing) & (~suspended)]
+        no_limit_mask, nl_counts = compute_no_price_limit_mask(sym, dates, traded_idx, list_d)
+        limit_up, limit_down = compute_price_limits(sym, dates, ref_close, is_st_series, no_limit_mask)
+        limit_up = limit_up.where(~src_missing, np.nan)
+        limit_down = limit_down.where(~src_missing, np.nan)
+    else:
+        nl_counts = {"ipo_days": 0, "exchange_event_days": 0}
+        no_limit_mask = pd.Series(False, index=dates, dtype=bool)
+        limit_up = pd.Series(np.nan, index=dates, dtype=float)
+        limit_down = pd.Series(np.nan, index=dates, dtype=float)
+
+    daily = pd.DataFrame(
+        {
+            "market": "cn",
+            "symbol": sym,
+            "date": dates.date,
+            "raw_open": raw_open.to_numpy(),
+            "raw_high": raw_high.to_numpy(),
+            "raw_low": raw_low.to_numpy(),
+            "raw_close": raw_close.to_numpy(),
+            "volume": volume.to_numpy(),
+            "amount": amount.to_numpy(),
+            "hfq_open": hfq_open.to_numpy(),
+            "hfq_high": hfq_high.to_numpy(),
+            "hfq_low": hfq_low.to_numpy(),
+            "hfq_close": hfq_close.to_numpy(),
+            "hfq_factor": hfq_factor.to_numpy(),
+            "limit_up": limit_up.to_numpy(),
+            "limit_down": limit_down.to_numpy(),
+            "no_price_limit": no_limit_mask.to_numpy(),
+            "suspended": suspended.to_numpy(),
+            "source_row_missing": src_missing.to_numpy(),
+        }
+    )
+    return _StockQuotes(daily, meta_rows, delist_d, collapse_suspension_intervals(sym, dates, suspended),
+                        st_days, nl_counts["ipo_days"], nl_counts["exchange_event_days"])
+
+
 def collect_snapshot(
     *,
     output_dir: str | Path,
@@ -390,7 +568,9 @@ def collect_snapshot(
     try:
         notify(f"[1/5] Fetching trading calendar {start_d}..{end_d} from BaoStock...")
         trade_dates = fetch_trade_calendar(bs_client, start_d, end_d, cache)
-        dates = pd.DatetimeIndex(pd.to_datetime(trade_dates)).normalize()
+        if len(trade_dates) < 2:
+            raise DataUnavailable(f"BaoStock returned fewer than 2 trading days for {start_d}..{end_d}")
+        dates = pd.DatetimeIndex(trade_dates)
 
         notify(f"[2/5] Resolving universe '{universe_spec}'...")
         membership_df, symbols, membership_mode, applied_notices = resolve_universe(
@@ -418,130 +598,14 @@ def collect_snapshot(
         }
 
         for idx, sym in enumerate(symbols, start=1):
-            info = bs_client.fetch_stock_basic(sym, cache_dir=cdir) or {}
-            list_d = _parse_optional_date(info.get("ipo_date"))
-            delist_d = _parse_optional_date(info.get("out_date"))
-            delist_dates[sym] = delist_d
-
-            raw_rows = fetch_raw_bars(bs_client, sym, start_d, end_d, cache)
-            hfq_rows = fetch_hfq_bars(bs_client, sym, start_d, end_d, cache)
-            fac_rows = fetch_hfq_factors(bs_client, sym, end_d, cache)
-
-            raw_df = pd.DataFrame(raw_rows)
-            if not raw_df.empty:
-                raw_df.index = pd.DatetimeIndex(pd.to_datetime(raw_df.pop("date"))).normalize()
-                raw_df = raw_df[~raw_df.index.duplicated(keep="last")].sort_index()
-            else:
-                raw_df = pd.DataFrame(index=pd.DatetimeIndex([], name="date"))
-
-            hfq_df = pd.DataFrame(hfq_rows)
-            if not hfq_df.empty:
-                hfq_df.index = pd.DatetimeIndex(pd.to_datetime(hfq_df.pop("date"))).normalize()
-                hfq_df = hfq_df[~hfq_df.index.duplicated(keep="last")].sort_index()
-            else:
-                hfq_df = pd.DataFrame(index=pd.DatetimeIndex([], name="date"))
-
-            raw_al = raw_df.reindex(dates)
-            hfq_al = hfq_df.reindex(dates)
-
-            raw_open = raw_al["open"].map(_to_float) if "open" in raw_al else pd.Series(np.nan, index=dates)
-            raw_high = raw_al["high"].map(_to_float) if "high" in raw_al else pd.Series(np.nan, index=dates)
-            raw_low = raw_al["low"].map(_to_float) if "low" in raw_al else pd.Series(np.nan, index=dates)
-            raw_close = raw_al["close"].map(_to_float) if "close" in raw_al else pd.Series(np.nan, index=dates)
-            preclose = raw_al["preclose"].map(_to_float) if "preclose" in raw_al else pd.Series(np.nan, index=dates)
-            volume = raw_al["volume"].map(_to_float) if "volume" in raw_al else pd.Series(np.nan, index=dates)
-            amount = raw_al["amount"].map(_to_float) if "amount" in raw_al else pd.Series(np.nan, index=dates)
-            tradestatus = (
-                pd.to_numeric(raw_al["tradestatus"], errors="coerce")
-                if "tradestatus" in raw_al
-                else pd.Series(np.nan, index=dates)
-            )
-            is_st_raw = raw_al["isST"].eq("1") if "isST" in raw_al else pd.Series(False, index=dates)
-
-            hfq_open = hfq_al["open"].map(_to_float) if "open" in hfq_al else pd.Series(np.nan, index=dates)
-            hfq_high = hfq_al["high"].map(_to_float) if "high" in hfq_al else pd.Series(np.nan, index=dates)
-            hfq_low = hfq_al["low"].map(_to_float) if "low" in hfq_al else pd.Series(np.nan, index=dates)
-            hfq_close = hfq_al["close"].map(_to_float) if "close" in hfq_al else pd.Series(np.nan, index=dates)
-
-            if fac_rows:
-                fdf = pd.DataFrame(fac_rows)
-                fdf.index = pd.DatetimeIndex(pd.to_datetime(fdf["date"])).normalize()
-                fser = pd.to_numeric(fdf["hfq_factor"], errors="coerce").dropna().sort_index()
-                fser = fser[~fser.index.duplicated(keep="last")]
-                all_idx = fser.index.union(dates).sort_values()
-                hfq_factor = fser.reindex(all_idx).ffill().reindex(dates).fillna(1.0)
-            else:
-                hfq_factor = pd.Series(1.0, index=dates, dtype=float)
-
-            src_missing = pd.Series(~dates.isin(raw_df.index), index=dates, dtype=bool)
-            # The vendor can return a non-trading status record on the delisting
-            # date with every quote field empty. It carries no market observation.
-            if delist_d is not None:
-                no_quote = raw_open.isna() & raw_high.isna() & raw_low.isna() & raw_close.isna()
-                src_missing |= (dates >= pd.Timestamp(delist_d)) & tradestatus.eq(0) & no_quote & volume.fillna(0).eq(0) & amount.fillna(0).eq(0)
-            suspended = confirmed_full_day_halts(src_missing, volume, amount, tradestatus, list_d, delist_d)
-            hfq_factor = hfq_factor.where(~src_missing, np.nan)
-
-            is_st_series = is_st_raw.where(~src_missing).ffill().fillna(False).astype(bool)
-            pl_audit["st_stock_days"] += int((is_st_series & (~src_missing) & (~suspended)).sum())
-            prev_st: bool | None = None
-            for ts, flag in is_st_series.items():
-                bflag = bool(flag)
-                if prev_st is None or bflag != prev_st:
-                    meta_rows.append(
-                        {
-                            "market": "cn",
-                            "symbol": sym,
-                            "available_at": datetime.combine(ts.date(), dt_time(9, 0, 0), SHANGHAI).isoformat(),
-                            "effective_date": ts.date(),
-                            "exchange": "SSE" if sym.startswith("sh") else ("SZSE" if sym.startswith("sz") else "BSE"),
-                            "list_date": list_d,
-                            "delist_date": delist_d,
-                            "is_st": bflag,
-                        }
-                    )
-                    prev_st = bflag
-
-            ref_close = preclose.round(2)
-            if derive_price_limits:
-                traded_idx = dates[(~src_missing) & (~suspended)]
-                no_limit_mask, nl_counts = compute_no_price_limit_mask(sym, dates, traded_idx, list_d)
-                pl_audit["no_limit_ipo_days"] += nl_counts["ipo_days"]
-                pl_audit["no_limit_exchange_event_days"] += nl_counts["exchange_event_days"]
-                limit_up, limit_down = compute_price_limits(sym, dates, ref_close, is_st_series, no_limit_mask)
-                limit_up = limit_up.where(~src_missing, np.nan)
-                limit_down = limit_down.where(~src_missing, np.nan)
-            else:
-                no_limit_mask = pd.Series(False, index=dates, dtype=bool)
-                limit_up = pd.Series(np.nan, index=dates, dtype=float)
-                limit_down = pd.Series(np.nan, index=dates, dtype=float)
-
-            daily_frames.append(
-                pd.DataFrame(
-                    {
-                        "market": "cn",
-                        "symbol": sym,
-                        "date": dates.date,
-                        "raw_open": raw_open.to_numpy(),
-                        "raw_high": raw_high.to_numpy(),
-                        "raw_low": raw_low.to_numpy(),
-                        "raw_close": raw_close.to_numpy(),
-                        "volume": volume.to_numpy(),
-                        "amount": amount.to_numpy(),
-                        "hfq_open": hfq_open.to_numpy(),
-                        "hfq_high": hfq_high.to_numpy(),
-                        "hfq_low": hfq_low.to_numpy(),
-                        "hfq_close": hfq_close.to_numpy(),
-                        "hfq_factor": hfq_factor.to_numpy(),
-                        "limit_up": limit_up.to_numpy(),
-                        "limit_down": limit_down.to_numpy(),
-                        "no_price_limit": no_limit_mask.to_numpy(),
-                        "suspended": suspended.to_numpy(),
-                        "source_row_missing": src_missing.to_numpy(),
-                    }
-                )
-            )
-            susp_rows.extend(collapse_suspension_intervals(sym, dates, suspended))
+            stock = _stock_quotes(sym, start_d, end_d, dates, bs_client, cache, derive_price_limits)
+            daily_frames.append(stock.daily)
+            meta_rows.extend(stock.metadata)
+            delist_dates[sym] = stock.delist_date
+            susp_rows.extend(stock.suspensions)
+            pl_audit["st_stock_days"] += stock.st_days
+            pl_audit["no_limit_ipo_days"] += stock.ipo_days
+            pl_audit["no_limit_exchange_event_days"] += stock.exchange_event_days
 
             if idx % 100 == 0 or idx == len(symbols):
                 notify(f"      Processed {idx}/{len(symbols)} symbols")
