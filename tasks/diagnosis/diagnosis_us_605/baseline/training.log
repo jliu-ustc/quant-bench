@@ -1,0 +1,5 @@
+Synthetic offline training probe. Sessions use zero-based indices.
+data={"as_of":5,"opens":[20.0,20.4,20.5,20.1,20.4,20.9,21.1,20.9],"x":[0.4,0.1,0.4,0.3,-0.2,0.2,0.4,0.1]}
+state={"previous":["AX","BY","CZ"],"weights":{"AX":0.2,"BY":0.2,"CZ":0.2},"risk":{"AX":0.025,"BY":0.03,"CZ":0.02}}
+signal={"forecast":0.001768870516607085}
+target={"AX":0.3243243243243243,"BY":0.2702702702702703,"CZ":0.4}

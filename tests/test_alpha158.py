@@ -12,7 +12,7 @@ from qlib.data.base import Feature
 from qlib.utils import parse_field
 
 from quant_bench.contracts import CandidateError, MissingCapability, Task
-from quant_bench.evaluation.alpha158 import factors, vwap
+from quant_bench.evaluation.factor.expressions import factors, vwap
 from quant_bench.evaluation.prediction import batches
 from quant_bench.runner import Run
 from test_benchmark import ROOT, TestSkill
@@ -54,21 +54,54 @@ class Alpha158Tests(unittest.TestCase):
         self.assertEqual(set(request["rows"][0]), {"date", "symbol", *full.columns})
         json.dumps(request, allow_nan=False)
 
-    def test_missing_amount_and_no_raw_tools(self):
+    def test_vwap_only_requires_traded_member_days(self):
+        bars = pd.DataFrame({
+            "volume": [10, 10, 0, 10],
+            "in_universe": [False, False, True, True],
+            "hfq_factor": 2.,
+        })
+        for field, data in (("raw_vwap", [5., np.nan, np.nan, 6.]),
+                            ("amount", [50., np.nan, np.nan, 60.])):
+            with self.subTest(field=field):
+                panel = bars.assign(**{field: data})
+                np.testing.assert_allclose(vwap(panel), [10., np.nan, np.nan, 12.], equal_nan=True)
+                panel.loc[1, "in_universe"] = True
+                with self.assertRaises(MissingCapability):
+                    vwap(panel)
+
+    def test_missing_amount(self):
         with self.assertRaises(MissingCapability):
             vwap(self.panel.drop(columns="amount"))
         bad = self.panel.copy()
         bad.iloc[0, bad.columns.get_loc("amount")] = np.nan
         with self.assertRaises(MissingCapability):
             vwap(bad)
-        task = Task.load(ROOT / "tasks/prediction/alpha158_cn_001.yaml")
+
+    def test_market_tools_use_training_partition_only(self):
+        task = Task.load(ROOT / "tests/tasks/prediction/alpha158_cn_001.yaml")
         with tempfile.TemporaryDirectory() as tmp:
             run = Run(task, TestSkill(), tmp)
-            for name in ("get_data", "search_interfaces", "describe_interface", "compute_result", "aggregate_result"):
-                with self.assertRaises(CandidateError):
-                    run.dispatch(name, {}, name)
-            self.assertEqual(run.session.partitions, {})
+            self.addCleanup(run.close)
+            query = dict(symbol=task.universe[0], start=str(task.train[0]),
+                         end=str(task.train[1]), columns=["close", "volume"])
+            result = run.dispatch("get_market_bars", query, "query")
+            self.assertGreater(result["total_rows"], len(result["rows"]))
+            self.assertEqual(result["price_mode"], task.research_price)
+            handle = {"result_id": result["result_id"]}
+            count = run.dispatch("aggregate_result", dict(handle, column="close", operation="count"), "count")
+            self.assertEqual(count["value"], result["total_rows"])
+            last = run.dispatch("compute_result", dict(handle, source="def compute(rows): return rows[-1]['date']"),
+                                "compute")
+            self.assertLessEqual(last["value"], query["end"])
+            self.assertEqual(run.trials, [])
 
+            # A loaded private partition must never widen the query window.
+            run.session.history("test")
+            for period in (task.validation, task.test):
+                with self.subTest(period=period), self.assertRaises(CandidateError):
+                    run.dispatch("get_market_bars", dict(query, end=str(period[0])), str(period[0]))
+            with self.assertRaises(CandidateError):
+                run.dispatch("get_market_bars", dict(query, symbol="sz300001"), "outside-universe")
 
     @unittest.skipUnless(os.environ.get("QUANT_BENCH_DOCKER_TESTS") == "1", "requires research image")
     def test_table_and_frozen_score(self):
@@ -80,7 +113,7 @@ class Alpha158Tests(unittest.TestCase):
                         row["amount"] = row["volume"] * row["close"]
                 return rows
 
-        task = Task.load(ROOT / "tasks/prediction/alpha158_cn_001.yaml")
+        task = Task.load(ROOT / "tests/tasks/prediction/alpha158_cn_001.yaml")
         with tempfile.TemporaryDirectory() as tmp:
             run = Run(task, Skill(), tmp)
             try:
@@ -95,22 +128,32 @@ root = Path('/data/train')
 assert [p.name for p in root.iterdir()] == ['alpha158.csv']
 f = pd.read_csv(root / 'alpha158.csv')
 assert len(f.columns) == 161 and f.date.max() < '2024' and f.y.notna().any()
-assert f[f.date == f.date.max()].y.isna().all()
+assert f[f.date.isin(sorted(f.date.unique())[-2:])].y.isna().all()
 Path('model').mkdir()
 """ + f"Path('model/predict.py').write_text({entry!r})"
                 experiment = run.dispatch("run_python", {"source":source}, "train")
                 self.assertEqual(experiment["exit_code"], 0, experiment)
                 trial = run.dispatch("trial", {"bundle_dir":"model"}, "validate")
                 self.assertEqual(trial["status"], "ok", trial)
+                self.assertEqual(trial["primary_metric"], "rank_ic")
+                self.assertIsNone(trial["metrics"]["rank_ic"])
+                self.assertIn("no primary score", trial["feedback"])
                 run.dispatch("submit_final", {"candidate":1}, "freeze")
                 from quant_bench.evaluation.prediction import score_bundle
                 with patch("quant_bench.runner.score_bundle", wraps=score_bundle) as scorer:
                     result = run.finish("completed")
                     self.assertEqual(run.finish("completed"), result)
-                    scorer.assert_called_once()
-                self.assertEqual(result["status"], "scored", result)
-                self.assertEqual(result["primary_metric"], "mse")
-                closes = run.session.partition("test").close.unstack("symbol")
-                self.assertAlmostEqual(result["metrics"]["mse"], ((closes.shift(-1)/closes - 1)**2).stack().mean())
+                    scorer.assert_not_called()
+                self.assertEqual(result["status"], "submitted", result)
+                metrics = score_bundle(run.task, run.session, run.report.path / "submission", run.research.image, "test", 90)
+                self.assertEqual(result["evaluator"], "prediction-rankic-2-hfq")
+                self.assertIsNone(metrics["rank_ic"])
+                self.assertEqual(metrics["valid_days"], 0)
+                opens = run.session.partition("test").open.unstack("symbol")
+                errors_bps = ((opens.shift(-2) / opens.shift(-1) - 1) * 10_000).stack()
+                mse_bps2 = errors_bps.pow(2).mean()
+                self.assertAlmostEqual(metrics["mse"], mse_bps2 / 100_000_000)
+                self.assertAlmostEqual(metrics["mse_bps2"], mse_bps2)
+                self.assertAlmostEqual(metrics["rmse_bps"], mse_bps2**0.5)
             finally:
                 run.close()

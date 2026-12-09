@@ -1,165 +1,216 @@
+"""Command line entry points for data collection and Harbor experiments."""
 import argparse
 import json
-import os
 import sys
-import sysconfig
 from pathlib import Path
-from .progress import TerminalProgress, format_record, print_score_table
-from .diagnostics import diagnostic_text
-from .agent.launch import execute
-from .agent.adapters import ADAPTERS
-from .contracts import DataConflict, DataUnavailable, Task
-from .data.akshare_skill import OnlineSkill
-from .report import summarize_usage
-from .runner import Run
-from .run_config import ConfigError, configure
-from .factor_library import FactorLibrary
+
+from .contracts import DataConflict, DataUnavailable
+
+
+def _handle_snapshot(args, parser):
+    from .data.snapshot.verify import snapshot_info
+    from .data.snapshot import materialize_cutoff_view, verify_snapshot
+
+    def log(msg):
+        print(f"[snapshot] {msg}", file=sys.stderr, flush=True)
+
+    try:
+        if args.snapshot_action == "split-research":
+            from quant_bench.collect.corpus import split_research
+            print(json.dumps(split_research(args.base, args.output), ensure_ascii=False, indent=2))
+            return
+        if args.snapshot_action == "build":
+            from quant_bench.collect.snapshot import build_snapshot
+            sources = [s.strip() for s in args.corpus_sources.split(",") if s.strip()] if args.corpus_sources else None
+            audit = build_snapshot(
+                output_dir=args.output,
+                universe_spec=args.universe,
+                start_date=args.start,
+                end_date=args.end,
+                snapshot_id=args.snapshot_id,
+                market=args.market,
+                workers=args.workers,
+                resume=not args.no_resume,
+                overwrite=args.overwrite,
+                derive_price_limits=not args.no_price_limits,
+                with_corpus=args.with_corpus,
+                corpus_sources=sources,
+                corpus_seeds_path=args.corpus_seeds,
+                corpus_max_symbols=args.corpus_max_symbols,
+                corpus_cctv_days=args.corpus_cctv_days,
+                corpus_fetch_pdfs=args.corpus_fetch_pdfs,
+                progress_cb=log,
+            )
+            print(json.dumps(audit, ensure_ascii=False, indent=2))
+            return
+        if args.snapshot_action == "verify":
+            audit = verify_snapshot(
+                args.snapshot,
+                check_reconciliation=not args.skip_reconciliation,
+            )
+            print(json.dumps(audit, ensure_ascii=False, indent=2))
+            return
+        if args.snapshot_action == "materialize-view":
+            audit = materialize_cutoff_view(
+                args.snapshot,
+                args.output,
+                args.cutoff,
+                overwrite=args.overwrite,
+            )
+            print(json.dumps(audit, ensure_ascii=False, indent=2))
+            return
+        if args.snapshot_action == "update":
+            from quant_bench.collect.snapshot import update_snapshot
+            audit = update_snapshot(
+                base_dir=args.base,
+                output_dir=args.output,
+                new_end_date=args.end,
+                snapshot_id=args.snapshot_id,
+                workers=args.workers,
+                overwrite=args.overwrite,
+                with_corpus=args.with_corpus,
+                progress_cb=log,
+            )
+            print(json.dumps(audit, ensure_ascii=False, indent=2))
+            return
+        if args.snapshot_action == "enrich-corpus":
+            from quant_bench.collect.corpus import enrich_snapshot_corpus
+            srcs = tuple(s.strip() for s in args.sources.split(",") if s.strip())
+            res = enrich_snapshot_corpus(
+                args.snapshot,
+                sources=srcs,
+                max_arxiv=args.max_arxiv,
+                openreview_per_query=args.openreview_per_query,
+                fetch_arxiv_pdfs=args.fetch_pdfs,
+                progress_cb=log,
+            )
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return
+        if args.snapshot_action == "info":
+            print(json.dumps(snapshot_info(args.snapshot), ensure_ascii=False, indent=2))
+            return
+    except (ValueError, OSError, DataUnavailable, DataConflict) as exc:
+        parser.exit(2, f"snapshot {args.snapshot_action} failed: {exc}\n")
 
 
 def main():
-    parser=argparse.ArgumentParser(prog="quant-bench")
-    sub=parser.add_subparsers(dest="command",required=True)
-    run=sub.add_parser("run")
-    run.add_argument("target", nargs="?", help="Harness name or legacy task YAML")
-    run.add_argument("--task", type=Path, help="Task YAML (default: four-window factor smoke task)")
-    run.add_argument("--config", type=Path, help="Operator settings YAML")
-    run.add_argument("--check-config", action="store_true", help="Check the configuration without starting a run")
-    run.add_argument("--model", help="Model identifier for the selected harness")
-    run.add_argument("--runs-dir",type=Path)
-    run.add_argument("--dataelf")
-    mcp=sub.add_parser("mcp")
-    mcp.add_argument("task",type=Path)
-    mcp.add_argument("--runs-dir",type=Path,default=Path("runs"))
-    for command in (run, mcp):
-        command.add_argument("--skill", default=os.getenv("AKSHARE_SKILL"), help="Additional public market instructions")
-        command.add_argument("--factor-batch", default=os.getenv("QUANT_BENCH_FACTOR_BATCH") or None)
-        command.add_argument("--library-version")
-        command.add_argument("--library-dir", type=Path)
-    library = sub.add_parser("library").add_subparsers(dest="operation", required=True)
-    publish = library.add_parser("publish", help="Select frozen factors and publish the next reference snapshot")
-    publish.add_argument("--batch", required=True)
-    publish.add_argument("--library-dir", type=Path)
-    show=sub.add_parser("show")
-    show.add_argument("run",type=Path)
-    summary = sub.add_parser("summarize", help="Summarize scores by task and evaluator, and tokens by usage source")
-    summary.add_argument("--runs-dir", type=Path, default=Path("runs"))
-    args=parser.parse_args()
-    if args.command == "library":
+    parser = argparse.ArgumentParser(prog="quant-bench")
+    sub = parser.add_subparsers(dest="command", required=True)
+    from .research.gateway import mcp_server
+    mcp_server.add_arguments(sub.add_parser("gateway", help="Serve standalone research tools without a benchmark"))
+    papers = sub.add_parser("papers", help="Build or inspect the offline arXiv corpus")
+    papers.add_argument("action", choices=("build", "status", "retry", "screen"))
+    papers.add_argument("--root", type=Path, help="Research directory containing arxiv/inventory.csv")
+    papers.add_argument("--metadata", type=Path, help="arXiv metadata as JSONL or a ZIP archive for screen")
+    papers.add_argument("--keyword", action="append", default=[], help="Title or abstract substring (repeatable)")
+    papers.add_argument("--category", action="append", default=[], help="arXiv category (repeatable)")
+    papers.add_argument("--start", help="Inclusive first v1 publication date for screen")
+    papers.add_argument("--end", help="Inclusive last v1 publication date for screen")
+    papers.add_argument("--base", type=Path, help="Existing corpus to preserve other paper sources")
+    papers.add_argument("--config", type=Path, default=Path("run.yaml"))
+    papers.add_argument("--activate", action="store_true", help="Verify the collected corpus and update research.papers in the configuration")
+    collect = sub.add_parser("collect", help="Build a self-contained snapshot from a YAML configuration")
+    collect.add_argument("--config", type=Path, required=True)
+    run = sub.add_parser("run", help="Run the experiment matrix with Harbor")
+    run.add_argument("--config", type=Path, default=Path("run.yaml"))
+    attribution = sub.add_parser("factor-returns", help="Report auxiliary net and benchmark returns for a frozen factor")
+    attribution.add_argument("--trial", type=Path, required=True)
+    attribution.add_argument("--trading-task", type=Path, required=True, help="Portfolio task providing transaction rules")
+    grade = sub.add_parser("grade", help="Score the existing submission in a Harbor trial")
+    grade.add_argument("--trial", type=Path, required=True)
+    snap = sub.add_parser("snapshot", help="Build, verify, update, and materialize local frozen snapshots").add_subparsers(
+        dest="snapshot_action", required=True
+    )
+    snap_build = snap.add_parser("build", help="Collect market data into a versioned local snapshot")
+    snap_build.add_argument("--output", type=Path, required=True)
+    snap_build.add_argument("--universe", required=True, help="csi300+csi500, sp500, US constituent CSV (symbol,start_date,end_date), or comma-separated symbols")
+    snap_build.add_argument("--start", required=True, help="Start date YYYY-MM-DD")
+    snap_build.add_argument("--end", required=True, help="End date YYYY-MM-DD")
+    snap_build.add_argument("--snapshot-id", help="Logical snapshot identifier (default: output basename)")
+    snap_build.add_argument("--market", default="cn", choices=("cn", "us"))
+    snap_build.add_argument("--workers", type=int, default=1)
+    snap_build.add_argument("--no-resume", action="store_true")
+    snap_build.add_argument("--overwrite", action="store_true")
+    snap_build.add_argument("--no-price-limits", action="store_true")
+    snap_build.add_argument("--with-corpus", action="store_true")
+    snap_build.add_argument("--corpus-sources", help="Comma-separated research sources to ingest")
+    snap_build.add_argument("--corpus-seeds", type=Path, help="YAML file with per-source seed queries")
+    snap_build.add_argument("--corpus-max-symbols", type=int)
+    snap_build.add_argument("--corpus-cctv-days", type=int, default=30)
+    snap_build.add_argument("--corpus-fetch-pdfs", action="store_true")
+
+    snap_verify = snap.add_parser("verify", help="Verify checksums, schemas, financial invariants, and anti-leakage bounds")
+    snap_verify.add_argument("--snapshot", type=Path, required=True)
+    snap_verify.add_argument("--skip-reconciliation", action="store_true")
+
+    snap_view = snap.add_parser("materialize-view", help="Materialize a physically truncated cutoff view")
+    snap_view.add_argument("--snapshot", type=Path, required=True)
+    snap_view.add_argument("--output", type=Path, required=True)
+    snap_view.add_argument("--cutoff", required=True, help="Inclusive cutoff date YYYY-MM-DD")
+    snap_view.add_argument("--overwrite", action="store_true")
+
+    snap_upd = snap.add_parser("update", help="Extend an existing snapshot to a newer end date with historical immutability checks")
+    snap_upd.add_argument("--base", type=Path, required=True)
+    snap_upd.add_argument("--output", type=Path, required=True)
+    snap_upd.add_argument("--end", required=True, help="New end date YYYY-MM-DD")
+    snap_upd.add_argument("--snapshot-id")
+    snap_upd.add_argument("--workers", type=int, default=1)
+    snap_upd.add_argument("--overwrite", action="store_true")
+    snap_upd.add_argument("--with-corpus", action="store_true")
+
+    snap_enrich = snap.add_parser("enrich-corpus", help="Incrementally enrich research_corpus.sqlite with arXiv, OpenReview, and multi-year GitHub SWH")
+    snap_enrich.add_argument("--snapshot", type=Path, required=True)
+    snap_enrich.add_argument("--sources", default="arxiv,openreview,github", help="Comma-separated sources: arxiv,openreview,github")
+    snap_enrich.add_argument("--max-arxiv", type=int, default=100)
+    snap_enrich.add_argument("--openreview-per-query", type=int, default=25)
+    snap_enrich.add_argument("--fetch-pdfs", action="store_true")
+
+    split = snap.add_parser("split-research", help="Split a legacy SQLite corpus into per-type releases")
+    split.add_argument("--base", type=Path, required=True)
+    split.add_argument("--output", type=Path, required=True)
+
+    snap_info = snap.add_parser("info", help="Print snapshot metadata and coverage summary")
+    snap_info.add_argument("--snapshot", type=Path, required=True)
+
+    args = parser.parse_args()
+
+    if args.command == "gateway":
+        return mcp_server.start(args)
+    if args.command == "collect":
+        from .collect.snapshot import collect_config
         try:
-            receipt = FactorLibrary(args.library_dir).publish(args.batch, OnlineSkill())
-        except (ValueError, OSError, DataUnavailable) as exc:
-            parser.error(str(exc))
-        print(json.dumps(receipt, ensure_ascii=False, indent=2))
+            print(json.dumps(collect_config(args.config), ensure_ascii=False, indent=2))
+        except (ValueError, OSError, DataConflict, DataUnavailable, RuntimeError) as exc:
+            parser.exit(2, f"collect failed: {exc}\n")
         return
-    if args.command=="show":
-        result = json.loads((args.run/"result.json").read_text())
-        if result.get("publication"):
-            path = Path(result["publication"])
-            catalog = path.parents[2] / "catalog.json"
-            if catalog.exists() and result["factor_batch"] in json.loads(catalog.read_text())["published"]:
-                result["admission_decision"] = json.loads(path.read_text())["decisions"].get(args.run.resolve().name)
-        print(json.dumps(result, ensure_ascii=False, indent=2))
-        return
-    if args.command == "summarize":
+    if args.command == "papers":
+        from quant_bench.collect.papers import run as run_papers
         try:
-            usage_summary = summarize_usage(args.runs_dir, include_scores=True)
+            run_papers(args)
+        except (OSError, ValueError, RuntimeError) as exc:
+            parser.exit(2, f"papers: {exc}\n")
+        return
+    if args.command == "snapshot":
+        _handle_snapshot(args, parser)
+        return
+    if args.command == "factor-returns":
+        from .evaluation.factor.mining import trial_returns
+        print(json.dumps(trial_returns(args.trial, args.trading_task), ensure_ascii=False))
+        return
+    if args.command == "grade":
+        from .grading import grade_trial
+        result = grade_trial(args.trial)
+        print(json.dumps(result, ensure_ascii=False))
+        if result["status"] == "infrastructure_failure":
+            raise SystemExit(1)
+        return
+    if args.command == "run":
+        from .harbor.matrix import launch
+        try:
+            launch(args.config)
         except (ValueError, OSError) as exc:
-            parser.error(str(exc))
-        print(json.dumps(usage_summary, ensure_ascii=False, indent=2, sort_keys=True))
+            parser.exit(2, f"run: {exc}\n")
         return
-    if args.command == "run":
-        if args.target and args.target not in ADAPTERS:
-            if args.task or Path(args.target).suffix.lower() not in {".yaml", ".yml"}:
-                parser.error("expected an agent (" + ", ".join(ADAPTERS) + ") or a task YAML")
-            args.task = Path(args.target)
-        if args.config:
-            try:
-                configure(args, ADAPTERS)
-                if args.check_config:
-                    print(format_record("INFO", "配置", f"配置检查通过  {args.agent}  {args.model}  {args.task}"))
-                    return
-            except (ConfigError, OSError, UnicodeError) as exc:
-                parser.exit(2, format_record("ERROR", "配置", diagnostic_text(f"配置错误（{args.config}）：{exc}")) + "\n")
-        else:
-            if args.check_config:
-                parser.error("--check-config requires --config")
-            args.agent = args.target if args.target in ADAPTERS else os.getenv("QUANT_BENCH_AGENT") or "dataelf"
-            args.runs_dir = args.runs_dir or Path("runs")
-            args.dataelf = args.dataelf or os.getenv("DATAELF_BIN", "dataelf")
-        if args.agent not in ADAPTERS:
-            parser.error(f"unknown QUANT_BENCH_AGENT: {args.agent}")
-        default_task = os.getenv("QUANT_BENCH_TASK")
-        if args.task is None and default_task:
-            args.task = Path(default_task)
-        if args.task is None:
-            relative = Path("tasks/factor/cn_001_library_smoke.yaml")
-            checkout = Path(__file__).resolve().parents[2] / relative
-            args.task = checkout if checkout.is_file() else Path(sysconfig.get_path("data")) / "share/quant-bench" / relative
-    try:
-        with TerminalProgress(sys.stderr) as progress:
-            progress.agent = {"pi": "Pi", "dataelf": "DataElf", "deepseekharness": "DeepSeek Harness"}.get(getattr(args, "agent", ""), "MCP")
-            _run(args, progress)
-    except KeyboardInterrupt:
-        raise SystemExit(130) from None
-    except Exception:
-        # TerminalProgress has reported the original exception with its stage.
-        raise SystemExit(1) from None
 
-
-def _run(args, progress):
-    task = getattr(args, "task_definition", None) or Task.load(args.task)
-    bench=Run(task,OnlineSkill(progress=progress),args.runs_dir,progress=progress,
-              factor_batch=args.factor_batch, library_dir=args.library_dir, library_version=args.library_version)
-    bench.harness = getattr(args, "agent", "mcp")
-    stage = "preflight"
-    try:
-        if progress is not None:
-            progress.open_run_log(bench.report.path)
-        if args.command == "run" and bench.task.prediction_inputs == "alpha158":
-            from .evaluation.alpha158 import vwap
-            for period in ("train", "validation", "test"):
-                bench.report.notify("partition", period=period)
-                vwap(bench.session.partition(period, include_gap=True))
-        if bench.research:
-            bench.report.notify("image")
-            bench.research.resolve_image()
-        stage = "research"
-        if args.command == "mcp":
-            from .research.mcp import serve
-            result = serve(bench, skill_file=args.skill)
-            bench.report.notify("finished", status=result["status"], submitted=result["submitted"],
-                                failure_stage=result.get("failure_stage"), failure_tool=result.get("failure_tool"), error=result.get("error"))
-            return
-        bench.report.notify("launch")
-        status,usage=execute(bench,args,args.skill)
-        result=bench.finish(status, usage, usage_source="dataelf_pi" if args.agent == "dataelf" else args.agent)
-    except DataUnavailable as exc:
-        bench.failure_stage = stage
-        if isinstance(exc, DataConflict):
-            bench.conflict = str(exc)
-        else:
-            bench.missing = str(exc)
-        result = bench.finish("data_unavailable")
-    except Exception as exc:
-        if bench.final is None:
-            result = {"task_id": bench.task.id, "evaluator": bench.task.evaluator_version,
-                       "harness": bench.harness, "adjustment": bench.task.model_dump(mode="json")["adjustment"],
-                       "status": "infrastructure_failure", "error": diagnostic_text(f"{type(exc).__name__}: {exc}"),
-                       "failure_stage": stage, "scoring_status": "not_started", "submitted": False}
-            bench.report.write("result.json", result)
-        else:
-            bench.record_agent_error(f"{type(exc).__name__}: {exc}")
-            result = bench.finish("agent_error")
-    finally:
-        bench.close()
-    bench.report.notify("finished", status=result["status"], submitted=result["submitted"],
-                        failure_stage=result.get("failure_stage"), failure_tool=result.get("failure_tool"), error=result.get("error"),
-                        agent_error=result.get("agent_error"))
-    if result["status"] != "scored":
-        raise SystemExit(1)
-    if args.command == "run":
-        print_score_table(result, sys.stdout)
-
-
-if __name__=="__main__":
+if __name__ == "__main__":
     main()

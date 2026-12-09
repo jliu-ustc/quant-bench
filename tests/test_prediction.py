@@ -13,7 +13,7 @@ import pandas as pd
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
-from quant_bench.contracts import CandidateError, DataUnavailable
+from quant_bench.contracts import CandidateError, DataUnavailable, Task
 from quant_bench.data.session import Session
 from quant_bench.evaluation.prediction import batches
 from quant_bench.research.runtime import extract_snapshot
@@ -22,6 +22,35 @@ from test_benchmark import ROOT, TestSkill, sample
 
 
 class PredictionTests(unittest.TestCase):
+    def test_python_budget_defaults_and_task_overrides(self):
+        config = sample("prediction").model_dump(exclude={"max_python_calls"})
+        self.assertEqual(Task.model_validate(config).max_python_calls, 15)
+        self.assertEqual(Task.model_validate(dict(config, max_python_calls=30)).max_python_calls, 30)
+        for invalid in (0, True, 1.5):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                Task.model_validate(dict(config, max_python_calls=invalid))
+        with self.assertRaisesRegex(ValueError, "requires a prediction task"):
+            Task.model_validate(dict(sample("portfolio").model_dump(), max_python_calls=2))
+
+        with tempfile.TemporaryDirectory() as root:
+            task = Task.model_validate(dict(config, max_python_calls=1))
+            run = Run(task, TestSkill(), root)
+            args = {"source": "raise RuntimeError()"}
+            with patch.object(run.research, "start", side_effect=DataUnavailable("setup failed")):
+                with self.assertRaises(DataUnavailable):
+                    run.dispatch("run_python", args, "retry")
+            with patch.object(run.research, "start"), patch(
+                "quant_bench.research.runtime.capture", return_value=(1, b"RuntimeError", False)
+            ) as execute:
+                receipt = run.dispatch("run_python", args, "retry")
+                self.assertEqual((receipt["exit_code"], receipt["remaining_python_calls"]), (1, 0))
+                self.assertEqual(receipt, run.dispatch("run_python", args, "retry"))
+                with self.assertRaisesRegex(CandidateError, "run_python budget exhausted"):
+                    run.dispatch("run_python", args, "extra")
+                self.assertEqual(execute.call_count, 1)
+            result = run.finish("no_submission")
+            self.assertEqual((result["python_calls"], result["research_budget"]["max_python_calls"]), (1, 1))
+
     def test_python_source_log(self):
         with tempfile.TemporaryDirectory() as root:
             run = Run(sample("prediction"), TestSkill(), root)
@@ -52,10 +81,10 @@ class PredictionTests(unittest.TestCase):
         task = sample("prediction")
         train = Session(task, TestSkill(), lambda *a, **kw: None).partition("train")
         symbol = task.universe[0]
-        dates = train.index.unique("date")[:5]
+        dates = train.index.unique("date")[:6]
         train = train.loc[train.index.get_level_values("date").isin(dates)].copy()
-        train.loc[(symbol, dates[3]), "close"] = float("nan")
-        requests = list(batches(train, (dates[2], dates[4])))
+        train.loc[(symbol, dates[3]), ["close", "open"]] = float("nan")
+        requests = list(batches(train, (dates[2], dates[5])))
         self.assertEqual(len(requests), 2)
         _, first, truth = requests[0]
         self.assertIn(symbol, first["symbols"])
@@ -66,11 +95,24 @@ class PredictionTests(unittest.TestCase):
             self.assertEqual(set(request["rows"][0]), {"symbol","date","open","high","low","close","volume"})
         self.assertEqual({r["date"] for r in requests[1][1]["rows"]}, {str(dates[3].date())})
 
+    def test_entry_exit_and_missing_open_never_skip_a_session(self):
+        from quant_bench.evaluation.metrics import open_to_open_returns
+        dates = pd.bdate_range("2025-01-02", periods=7)
+        index = pd.MultiIndex.from_product([["sh600000"], dates], names=["symbol", "date"])
+        panel = pd.DataFrame({"open": [1., 10., 15., None, 12., 9., 90.], "close": 11.}, index=index)
+        y = open_to_open_returns(panel, (dates[0], dates[5]))
+        self.assertEqual(list(y.index), list(dates[:4]))
+        self.assertAlmostEqual(y.iloc[0, 0], .5)
+        self.assertTrue(y.iloc[1:3, 0].isna().all())
+        self.assertAlmostEqual(y.iloc[3, 0], -.25)
+        panel.loc[("sh600000", dates[0]), "close"] = None
+        self.assertTrue(pd.isna(open_to_open_returns(panel).iloc[0, 0]))
+
     def test_missing_targets_are_a_data_error(self):
         task = sample("prediction")
         panel = Session(task, TestSkill(), lambda *a, **kw: None).partition("validation")
         dates = panel.index.unique("date")
-        panel.loc[panel.index.get_level_values("date").isin(dates[::2]), "close"] = float("nan")
+        panel.loc[panel.index.get_level_values("date").isin(dates[::2]), "open"] = float("nan")
         with self.assertRaises(DataUnavailable):
             list(batches(panel, task.validation))
 
@@ -137,16 +179,24 @@ def predict(history, as_of, symbols):
 class PredictionMCPTests(unittest.TestCase):
     def test_train_validate_freeze_and_score(self):
         with tempfile.TemporaryDirectory() as tmp:
-            asyncio.run(self._client(tmp))
+            frozen = asyncio.run(self._client(tmp))
             report, = Path(tmp).iterdir()
-            result = json.loads((report / "result.json").read_text())
-            self.assertEqual(result["status"], "scored")
+            result = json.loads((report / "test_execution.json").read_text())
+            self.assertEqual(result["status"], "submitted")
+            self.assertFalse((report / "result.json").exists())
             self.assertEqual(result["trial_count"], 5)
+            self.assertEqual((result["python_calls"], result["research_budget"]["max_python_calls"]), (15, 15))
             self.assertEqual((result["usage"], result["usage_source"]), (1234, "mcp_client"))
             self.assertGreater(result["seconds"], 0)
-            self.assertGreater(result["metrics"]["pairs"], 0)
-            self.assertEqual(result["sha256"], json.loads((report / "submissions/2.json").read_text())["sha256"])
-            self.assertTrue((report / result["bundle"] / "weights.pt").is_file())
+            from quant_bench.research.runtime import bundle_digest
+            self.assertEqual(frozen["sha256"], bundle_digest(report / "submission"))
+            self.assertTrue((report / "submission/weights.pt").is_file())
+            from quant_bench.data.session import Session
+            from quant_bench.evaluation.prediction import score_bundle
+            task = sample("prediction")
+            panel = Session(task, TestSkill(), lambda *a, **kw: None)
+            check = score_bundle(task, panel, report / "submission", json.loads((report / "quantbench/execution.json").read_text())["image"], "test", 90)
+            self.assertGreater(check["pairs"], 0)
 
     async def _client(self, tmp):
         server_script = """
@@ -155,8 +205,14 @@ sys.path.insert(0, 'src')
 sys.path.insert(0, 'tests')
 from test_benchmark import TestSkill, sample
 from quant_bench.runner import Run
-from quant_bench.research.mcp import serve
-run = Run(sample('prediction'), TestSkill(), sys.argv[1])
+from quant_bench.research.gateway.mcp_server import serve
+import json
+class TestRun(Run):
+    def _finish(self, *args):
+        result = super()._finish(*args)
+        (self.report.path / "test_execution.json").write_text(json.dumps(result))
+        return result
+run = TestRun(sample('prediction'), TestSkill(), sys.argv[1])
 try:
     serve(run)
 finally:
@@ -165,8 +221,9 @@ finally:
         server = StdioServerParameters(command=sys.executable, args=["-c", server_script, tmp], cwd=str(ROOT))
         async with stdio_client(server) as (r, w), ClientSession(r, w) as client:
             public = await client.initialize()
-            self.assertIn("run_python", public.instructions)
-            self.assertEqual({t.name for t in (await client.list_tools()).tools}, {"run_python","trial","submit_final","get_data","aggregate_result","compute_result","search_interfaces","describe_interface"})
+            self.assertIn("execute Python up to 15 times", public.instructions)
+            self.assertIn("primary metric is mean daily cross-sectional RankIC", public.instructions)
+            self.assertEqual({t.name for t in (await client.list_tools()).tools}, {"run_python","trial","submit_final","get_market_bars","aggregate_result","compute_result","get_trading_calendar","summarize_market_bars"})
 
             async def call(name, **args):
                 result = await client.call_tool(name, args, read_timeout_seconds=180)
@@ -194,12 +251,24 @@ x, y = rows[['close']].to_numpy(), rows.y.to_numpy()
             self.assertTrue(bad.is_error)
             one = await call("trial", bundle_dir="tree", request_id="tree-validation")
             self.assertEqual(one["status"], "ok", one)
+            self.assertEqual(one["primary_metric"], "rank_ic")
+            self.assertAlmostEqual(one["metrics"]["rmse_bps"]**2, one["metrics"]["mse_bps2"])
             self.assertEqual(one, await call("trial", bundle_dir="tree", request_id="tree-validation"))
             two = await call("trial", bundle_dir="net")
             self.assertEqual((two["candidate"], two["remaining"]), (2, 3))
             self.assertEqual(two["status"], "ok", two)
             changed = await call("run_python", source="open('net/predict.py','w').write('raise ValueError()')")
             self.assertEqual(changed["exit_code"], 0)
+            self.assertEqual(changed["remaining_python_calls"], 12)
+            for remaining in reversed(range(12)):
+                args = {"source": "pass", "request_id": f"experiment-{remaining}"}
+                receipt = await call("run_python", **args)
+                self.assertEqual(receipt["remaining_python_calls"], remaining)
+            self.assertEqual(receipt, await call("run_python", **args))
+            # A sixteenth script must not overwrite the prepared tree bundle.
+            blocked = await client.call_tool("run_python", {"source": "open('tree/predict.py','w').close()"})
+            self.assertTrue(blocked.is_error)
+            self.assertIn("run_python budget exhausted", blocked.content[0].text)
             bad = await call("trial", bundle_dir="net")
             self.assertEqual((bad["status"], bad["remaining"]), ("invalid_candidate", 2))
             self.assertTrue((await client.call_tool("submit_final", {"candidate":3})).is_error)
@@ -218,3 +287,4 @@ x, y = rows[['close']].to_numpy(), rows.y.to_numpy()
             self.assertEqual(frozen, await call("submit_final", **final_args))
             self.assertEqual(frozen["status"], "frozen")
             self.assertNotIn("metrics", frozen)
+        return frozen

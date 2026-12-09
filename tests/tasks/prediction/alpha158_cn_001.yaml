@@ -1,0 +1,15 @@
+version: 1
+id: prediction_alpha158_cn_001
+factor_library_path: ../../../factor-library/alpha158.json
+kind: prediction
+objective: Train a model on the supplied factor history and submit an inference bundle that predicts each stock's return from the open on T+1 to the open on T+2. Maximize mean daily cross-sectional RankIC on the hidden test set. MSE and RMSE measure return prediction error.
+universe: [sh600000, sh600036, sh601398, sz000001, sh600519]
+train: [2023-01-01, 2023-12-31]
+validation: [2024-01-01, 2024-06-30]
+test: [2024-07-01, 2024-12-31]
+signal_time: after_close_Asia/Shanghai
+horizon: 1
+adjustment: {research: hfq}
+max_trials: 5
+max_python_calls: 15
+timeout_seconds: 5000

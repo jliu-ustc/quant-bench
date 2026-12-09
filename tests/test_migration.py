@@ -8,9 +8,9 @@ import pandas as pd
 from qlib.data import D
 
 from quant_bench.contracts import Trading
-from quant_bench.evaluation.factor import formula
+from quant_bench.evaluation.factor.expressions import formula
 from quant_bench.evaluation.metrics import factor_metrics, summarize_ic_rankic
-from quant_bench.evaluation.portfolio import score
+from quant_bench.evaluation.portfolio.backtest import score
 from quant_bench.report import encoded, summarize_usage
 
 
@@ -99,7 +99,7 @@ class MigrationTests(unittest.TestCase):
                                                         "not_evaluable": 0})
                 self.assertEqual(group["metrics"], {"factor_rank_turnover": {"runs": runs, "mean": mean}})
 
-    def test_factor_sparse_scores_do_not_choose_the_universe(self):
+    def test_factor_sparse_scores_must_still_span_enough_days(self):
         labels = pd.DataFrame([[1, 2, 3, 4, 5]] * 3, dtype=float)
         scores = labels.copy()
         scores.iloc[1:] *= -1
@@ -107,9 +107,10 @@ class MigrationTests(unittest.TestCase):
         sparse = scores.iloc[:1, 1::-1]  # two correct ranks, missing dates and symbols
         result = factor_metrics(sparse, labels)
         self.assertEqual((result["pairs"], result["eligible_pairs"]), (2, 15))
-        self.assertEqual((result["valid_days"], result["eligible_days"]), (0, 3))
+        self.assertEqual((result["valid_days"], result["eligible_days"]), (1, 3))
+        self.assertAlmostEqual(result["diagnostics"]["rank_ic"], 1)
         self.assertEqual(result["eligibility"], "ineligible")
-        self.assertIn("missing_scores", result["reasons"])
+        self.assertEqual(result["reasons"], ["insufficient_valid_days"])
         self.assertIsNone(result["rank_ic"])
 
     def test_factor_day_threshold_and_pair_coverage(self):
@@ -130,9 +131,25 @@ class MigrationTests(unittest.TestCase):
         scores.iloc[0, 0] = np.inf
         result = factor_metrics(scores, labels)
         self.assertEqual((result["pairs"], result["eligible_pairs"]), (29, 30))
-        self.assertEqual(result["valid_days"], 9)
-        self.assertEqual(result["reasons"], ["missing_scores"])
+        self.assertEqual(result["valid_days"], 10)
+        self.assertEqual(result["reasons"], [])
+        self.assertEqual(result["eligibility"], "eligible")
+        self.assertAlmostEqual(result["rank_ic"], 1)
+        sparse = factor_metrics(scores.iloc[:, 1:], labels)
+        self.assertEqual((sparse["pairs"], sparse["eligible_pairs"]), (20, 30))
+        self.assertAlmostEqual(sparse["rank_ic"], 1)
+
+    def test_factor_daily_ranks_use_only_paired_stocks(self):
+        labels = pd.DataFrame([[3, 2, 1, 4], [1, 1, 3, 4], [1, 2, 3, 4]], dtype=float)
+        scores = pd.DataFrame([[1, 2, 3, np.nan], [1, 2, np.nan, np.nan], [4, 4, np.inf, np.nan]])
+        result = factor_metrics(scores, labels)
+        # Returns tie on the second paired cross-section, factor scores on the third.
+        self.assertEqual((result["valid_days"], result["eligible_days"]), (1, 3))
+        self.assertAlmostEqual(result["diagnostics"]["rank_ic"], -1)
+        self.assertEqual((result["pairs"], result["eligible_pairs"]), (7, 12))
         self.assertIsNone(result["rank_ic"])
+        archived = factor_metrics(scores, labels, complete_days_only=True)
+        self.assertEqual(archived["valid_days"], 0)
 
     def test_factor_market_mask_and_partial_ties(self):
         labels = pd.DataFrame([[1, 2, 3], [1, 1, 1], [1, np.inf, np.nan]], dtype=float)
@@ -142,8 +159,11 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual((result["valid_days"], result["eligible_days"]), (1, 1))
         self.assertEqual(result["eligibility"], "eligible")
         self.assertAlmostEqual(result["rank_ic"], np.sqrt(3) / 2)
-        scores.iloc[2, 0] = np.nan  # still owe the finite label on a non-rankable day
-        self.assertEqual(factor_metrics(scores, labels)["reasons"], ["missing_scores"])
+        scores.iloc[2, 0] = np.nan
+        partial = factor_metrics(scores, labels)
+        self.assertEqual((partial["pairs"], partial["eligible_pairs"]), (6, 7))
+        self.assertEqual(partial["reasons"], [])
+        self.assertAlmostEqual(partial["rank_ic"], result["rank_ic"])
         for truth in (labels.iloc[1:], labels * np.nan):
             result = factor_metrics(scores, truth)
             self.assertEqual(result["eligible_days"], 0)
@@ -157,13 +177,14 @@ class MigrationTests(unittest.TestCase):
                              "high": 21., "low": 9.}, index=dates)
         panel = pd.concat([bars, bars], keys=["sh600000", "sz000001"], names=["symbol", "date"])
         rules = Trading(initial_cash=100, max_weight=.8, max_turnover=2, buy_fee=0, sell_fee=0)
-        strategy = """def weights(s):
- if s['date'] == '2024-01-01':
-    return {'sh600000': .75, 'sz000001': .25}
- assert abs(s['cash']) < 1e-8
- assert abs(s['weights']['sh600000'] - .75) < 1e-8
- return {}"""
-        metrics = score(strategy, panel, (dates[0], dates[-1]), rules)
+        def strategy(day, s, limits, signals):
+            if str(day.date()) == '2024-01-01':
+               return {'sh600000': .75, 'sz000001': .25}
+            assert abs(s['cash']) < 1e-8
+            assert abs(s['weights']['sh600000'] - .75) < 1e-8
+            return {}
+        terminal = panel.xs(dates[-1], level="date").assign(date=dates[-1]+pd.Timedelta(days=1)).set_index("date",append=True)
+        metrics = score(strategy, pd.concat([panel,terminal]).sort_index(), (dates[0], dates[-1]+pd.Timedelta(days=1)), rules)
         # Buy 100 at the doubled open, mark at 50, sell for 50 the next day.
         self.assertAlmostEqual(metrics["mean_turnover"], 1)
         self.assertAlmostEqual(metrics["mdd"], .5)

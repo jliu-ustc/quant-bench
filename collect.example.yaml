@@ -1,0 +1,22 @@
+# Paths are relative to this file. Choose the output directory name freely.
+output: ./data/cn-wf1
+market: cn
+universe: csi300+csi500        # Or an explicit list such as [sh600000, sz000001].
+start: 2023-01-01
+end: 2025-09-30
+workers: 1  # BaoStock uses one session per process.
+data:
+  market: {source: baostock}  # US: us_daily (Sina, Yahoo and Quiver), install .[us].
+  # Each entry takes one source or one path. A market path points to a snapshot.
+  # market: {path: ./inputs/cn}
+  # papers: {source: arxiv, queries: [stock return prediction]}  # Also openreview. Optional limit per query (default 8).
+  # news: {source: eastmoney}       # CN: eastmoney or cctv.
+  # financials: {source: tushare}   # CN: TUSHARE_TOKEN in the environment.
+  # US example: financials: {source: sec, contact: your-email@example.org, issuers: {AAPL: 320193}}
+  # announcements: {source: cninfo}  # CN, selected stocks and disclosure dates.
+  # reports: {source: eastmoney}     # CN, verified reports returned by the provider.
+  # code: {source: github, queries: ["microsoft/qlib qlib/contrib/data/handler.py"]}
+  # Existing research collections are SQLite files, selected by date and ticker.
+  # announcements: {path: ./inputs/announcements.sqlite}
+  # reports: {path: ./inputs/reports.sqlite}
+  # code: {path: ./inputs/code.sqlite}

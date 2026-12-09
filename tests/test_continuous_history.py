@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 
 from quant_bench.contracts import CandidateError, DataUnavailable
-from quant_bench.data.policy import BARS
+from quant_bench.data.session import BARS
 from quant_bench.data.session import Session
 from quant_bench.evaluation import evaluate
 from quant_bench.evaluation.metrics import factor_metrics
@@ -35,7 +35,7 @@ class Bars(TestSkill):
         return rows
 
 
-def reference_closes(task):
+def reference_closes(task, field="close"):
     prices = {}
     for symbol in task.universe:
         rows = Bars().fetch(BARS, {
@@ -43,7 +43,7 @@ def reference_closes(task):
             "end_date": task.test[1].strftime("%Y%m%d"),
         })
         frame = pd.DataFrame(rows)
-        prices[symbol] = pd.Series(frame.close.to_numpy(), index=pd.DatetimeIndex(frame.date))
+        prices[symbol] = pd.Series(frame[field].to_numpy(), index=pd.DatetimeIndex(frame.date))
     return pd.DataFrame(prices)
 
 
@@ -51,7 +51,9 @@ class ContinuousHistoryTests(unittest.TestCase):
     def test_factor_lags_labels_and_research_cutoff(self):
         for adjustment in (sample("factor").adjustment, "none"):
             task = gap_task("factor", adjustment=adjustment)
-            session = Session(task, Bars(), lambda *args, **kwargs: None)
+            run = Run(task, Bars(), self.enterContext(tempfile.TemporaryDirectory()))
+            self.addCleanup(run.close)
+            session = run.session
             close = reference_closes(task)
             for stage in ("validation", "test"):
                 with self.subTest(stage=stage, adjustment=adjustment):
@@ -61,20 +63,21 @@ class ContinuousHistoryTests(unittest.TestCase):
                         evaluate(task, session, "Ref($close, 1)", stage)
                     scores, labels = measure.call_args.args
                     np.testing.assert_array_equal(scores.columns, prices.columns.sort_values())
-                    expected = close[scores.columns].shift().loc[str(start):str(end)].iloc[:-1]
+                    expected = close[scores.columns].shift().loc[str(start):str(end)].iloc[:-2]
                     pd.testing.assert_index_equal(scores.index, expected.index, check_names=False)
                     np.testing.assert_allclose(scores, expected, rtol=1e-6)
-                    expected_labels = prices[scores.columns].shift(-1) / prices[scores.columns] - 1
-                    pd.testing.assert_frame_equal(labels, expected_labels.iloc[:-1], check_names=False, check_freq=False)
+                    opens = reference_closes(task, "open")[scores.columns].loc[str(start):str(end)]
+                    expected_labels = opens.shift(-2) / opens.shift(-1) - 1
+                    pd.testing.assert_frame_equal(labels, expected_labels.iloc[:-2], check_names=False, check_freq=False)
                     np.testing.assert_array_equal(session.partition(stage).index.unique("date"), prices.index)
                     if stage == "validation":
                         self.assertNotIn("test", session.partitions)
             # Check the research tool after the hidden data has already been loaded.
             for day in ("2024-03-01", "2024-03-04", "2024-03-07", "2024-03-08"):
                 with self.assertRaises(CandidateError):
-                    session.query(task.universe[0], day, day, ["close"])
-            allowed = session.query(task.universe[0], "2023-12-29", "2023-12-29", ["close"])
-            self.assertEqual(allowed["preview"][0]["date"], "2023-12-29")
+                    run.gateway.get_market_bars(task.universe[0], day, day, columns=["close"])
+            allowed = run.gateway.get_market_bars(task.universe[0], "2023-12-29", "2023-12-29", columns=["close"])
+            self.assertEqual(allowed["rows"][0]["date"], "2023-12-29")
 
     def test_calendar_and_missing_quote_preserved(self):
         task = gap_task("factor", adjustment="none")
@@ -104,20 +107,24 @@ class ContinuousHistoryTests(unittest.TestCase):
             start, end = getattr(task, stage)
             dates = close.loc[str(start):str(end)].index
             first = dates[0]
-            returns = close[symbol].pct_change().loc[:first].tail(20).tolist()
+            from quant_bench.evaluation.portfolio.backtest import score
+            panel = session.history(stage)
+            history = panel.close.unstack("symbol")
+            signals = -history.pct_change(5, fill_method=None)
             forecast = -float(close[symbol].pct_change(5).loc[first])
-            strategy = f"""def weights(state):
-    assert {str(start)!r} <= state['date'] < {str(end)!r}
-    if state['date'] == {str(start)!r}:
-        assert state['cash'] == {task.portfolio.initial_cash}
-        assert abs(state['predictions'][{symbol!r}] - {forecast!r}) < 1e-10
-        assert len(state['history'][{symbol!r}]) == 20
-        assert all(abs(a-b) < 1e-10 for a,b in zip(state['history'][{symbol!r}], {returns!r}))
-    return {{{symbol!r}: 0.2}}
-"""
+            def decide(day,state,limits,predictions):
+                self.assertLessEqual(first,day)
+                self.assertLess(day,dates[-2])
+                if day == first:
+                    self.assertEqual(state["cash"],task.portfolio.initial_cash)
+                    self.assertAlmostEqual(predictions[symbol],forecast)
+                    pd.testing.assert_series_equal(history[symbol].pct_change().loc[:day].tail(20),
+                                                   close[symbol].pct_change().loc[:first].tail(20),
+                                                   check_names=False,check_freq=False)
+                return {symbol:0.2}
             with self.subTest(stage=stage):
-                result = evaluate(task, session, strategy, stage)
-                self.assertEqual(result["sessions"], len(dates) - 1)
+                result = score(decide,panel,(start,end),task.portfolio,signals=signals)
+                self.assertEqual(result["sessions"], len(dates)-2)
                 self.assertGreater(result["mean_turnover"], 0)
 
     @unittest.skipUnless(os.environ.get("QUANT_BENCH_DOCKER_TESTS") == "1", "requires research image")
@@ -150,7 +157,11 @@ root = Path('/data/train')
 assert [f.name for f in root.iterdir()] == [{filename!r}]
 data = pd.read_csv(root / {filename!r})
 assert data.date.max() == '2023-12-29'
-assert data.loc[data.date == data.date.max(), 'y'].isna().all()
+assert data.loc[data.date.isin(sorted(data.date.unique())[-2:]), 'y'].isna().all()
+if 'open' in data:
+    grouped = data.groupby('symbol').open
+    expected_y = grouped.shift(-2) / grouped.shift(-1) - 1
+    pd.testing.assert_series_equal(data.y, expected_y, check_names=False)
 Path('model').mkdir()
 Path('model/predict.py').write_text({entry!r})
 """
@@ -165,10 +176,12 @@ Path('model/predict.py').write_text({entry!r})
                     self.assertEqual(trial["status"], "ok", trial)
                     run.dispatch("submit_final", {"candidate": 1}, "freeze")
                     result = run.finish("completed")
-                    self.assertEqual(result["status"], "scored", result)
-                    for period, metrics in [(task.validation, trial["metrics"]), (task.test, result["metrics"])]:
-                        prices = close.loc[str(period[0]):str(period[1])]
-                        labels = (prices.shift(-1) / prices - 1).iloc[:-1]
+                    self.assertEqual(result["status"], "submitted", result)
+                    from quant_bench.evaluation.prediction import score_bundle
+                    frozen = score_bundle(task, run.session, run.report.path / "submission", run.research.image, "test", 90)
+                    for period, metrics in [(task.validation, trial["metrics"]), (task.test, frozen)]:
+                        prices = reference_closes(task, "open").loc[str(period[0]):str(period[1])]
+                        labels = (prices.shift(-2) / prices.shift(-1) - 1).iloc[:-2]
                         self.assertEqual(metrics["pairs"], labels.size)
                         self.assertAlmostEqual(metrics["mse"], (labels ** 2).to_numpy().mean())
                 finally:

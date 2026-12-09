@@ -8,15 +8,16 @@ from pathlib import Path
 import re
 import tempfile
 
-from .contracts import CandidateError, LEGACY_LIBRARY_FACTOR_VERSIONS, Task
+from .contracts import CandidateError, DEFAULT_FACTOR_MIN_VALID_DAYS, FactorLibraryRules, LEGACY_LIBRARY_FACTOR_VERSIONS, Task
 from .data.session import Session
-from .evaluation.factor import syntax_tree
-from .evaluation.library_metrics import (FactorStage, HIGH_SIMILARITY, MIN_DAYS, MIN_GAIN,
+from .evaluation.factor.expressions import syntax_tree
+from .evaluation.factor.library import (FactorStage, HIGH_SIMILARITY, MIN_GAIN,
                                          MIN_RANK_IC, RELATIVE_GAIN, nearest)
-from .report import encoded, fingerprint
+from .report import Report, encoded, fingerprint
 
 
-DEFAULT_ROOT = Path(os.getenv("XDG_DATA_HOME") or Path.home() / ".local/share") / "quant-bench/factor-library"
+CHECKOUT_LIBRARY = Path(__file__).resolve().parents[2] / "factor-library"
+USER_LIBRARY = Path(os.getenv("XDG_DATA_HOME") or Path.home() / ".local/share") / "quant-bench/factor-library"
 POLICY = "rank-library-1"
 
 
@@ -59,8 +60,8 @@ def batch_name(value):
     return value
 
 
-def quality(metrics):
-    return (metrics["eligibility"] == "eligible" and metrics["valid_days"] >= MIN_DAYS
+def quality(metrics, *, min_valid_days=DEFAULT_FACTOR_MIN_VALID_DAYS):
+    return (metrics["eligibility"] == "eligible" and metrics["valid_days"] >= min_valid_days
             and metrics["rank_ic"] is not None and metrics["rank_ic"] >= MIN_RANK_IC)
 
 
@@ -84,7 +85,11 @@ def admission_decision(rows):
 
 class FactorLibrary:
     def __init__(self, root=None):
-        self.root = Path(root or os.getenv("QUANT_BENCH_FACTOR_LIBRARY") or DEFAULT_ROOT).resolve()
+        root = root or os.getenv("QUANT_BENCH_FACTOR_LIBRARY")
+        if not root:
+            checkout = (CHECKOUT_LIBRARY / "alpha158.json").is_file() and not (USER_LIBRARY / "catalog.json").exists()
+            root = CHECKOUT_LIBRARY if checkout else USER_LIBRARY
+        self.root = Path(root).resolve()
 
     @contextmanager
     def locked(self):
@@ -97,78 +102,129 @@ class FactorLibrary:
         path = self.root / "catalog.json"
         return read(path) if path.exists() else {"heads": {}, "published": {}}
 
-    def _snapshot(self, parent, ids, cutoff, added, removed):
-        manifest = {"parent": parent, "members": sorted(ids), "selected_through": cutoff,
-                    "policy": POLICY, "added": sorted(added), "removed": sorted(removed)}
-        version = fingerprint(manifest)
-        path = self.root / "versions" / (version + ".json")
-        if not path.exists():
-            save(path, manifest)
+    def _write_snapshot(self, catalog, namespace, manifest, factors):
+        # Run IDs belong to the batch evidence. They must not change a library's identity.
+        rows = [{k: f[k] for k in ("id", "name", "source")} for f in factors]
+        snapshot = {"schema_version": 1, "namespace": namespace, **manifest,
+                    "factors": sorted(rows, key=lambda f: f["id"])}
+        return self._store_snapshot(catalog, namespace, snapshot)
+
+    def _store_snapshot(self, catalog, namespace, snapshot):
+        version = fingerprint(snapshot)
+        scope = namespace.rsplit("-", 1)[0]
+        stamp = snapshot["selected_through"] or "seed"
+        relative = f"{scope}/{stamp}_{version}.json"
+        path = self.root / relative
+        if path.exists():
+            if read(path) != snapshot:
+                raise ValueError(f"immutable library snapshot changed: {relative}")
+        else:
+            save(path, snapshot)
+        catalog.setdefault("snapshots", {}).setdefault(namespace, {})[version] = relative
         return version
 
-    def _store_factor(self, factor):
-        path = self.root / "factors" / (factor["id"] + ".json")
-        if not path.exists():
-            save(path, factor)
+    def _migrate(self, catalog):
+        changed = False
+        for namespace, head in catalog["heads"].items():
+            index = catalog.setdefault("snapshots", {}).setdefault(namespace, {})
+            version = head
+            while version and version not in index:
+                manifest = read(self.root / "versions" / (version + ".json"))
+                if fingerprint(manifest) != version:
+                    raise ValueError(f"invalid legacy library manifest: {version}")
+                factors = [read(self.root / "factors" / (key + ".json")) for key in manifest.pop("members")]
+                new = self._write_snapshot(catalog, namespace, manifest, factors)
+                index[version] = index[new]
+                version = manifest["parent"]
+                changed = True
+        if changed:
+            save(self.root / "catalog.json", catalog)
 
-    def _seed(self):
-        ids = []
-        for seed in read(Path(__file__).with_name("factor_seeds.json")):
-            factor = definition(seed["source"], name=seed["name"])
-            self._store_factor(factor)
-            ids.append(factor["id"])
-        return self._snapshot(None, ids, None, ids, [])
+    def migrate(self):
+        with self.locked():
+            catalog = self._catalog()
+            self._migrate(catalog)
+            return catalog.get("snapshots", {})
 
     def snapshot(self, version):
         if not re.fullmatch("[0-9a-f]{64}", version):
             raise ValueError("invalid library version")
+        for index in self._catalog().get("snapshots", {}).values():
+            if version in index:
+                path = self.root / index[version]
+                snapshot = read(path)
+                if fingerprint(snapshot) != path.stem.rsplit("_", 1)[1]:
+                    raise ValueError(f"immutable library snapshot changed: {path.name}")
+                return {**snapshot, "members": [f.get("id", f["name"]) for f in snapshot["factors"]]}
         return read(self.root / "versions" / (version + ".json"))
 
     def members(self, version):
-        return [read(self.root / "factors" / (key + ".json")) for key in self.snapshot(version)["members"]]
+        snapshot = self.snapshot(version)
+        if "factors" in snapshot:
+            return [{**row, "id": key} for key, row in zip(snapshot["members"], snapshot["factors"], strict=True)]
+        return [read(self.root / "factors" / (key + ".json")) for key in snapshot["members"]]
+
+    def start_run(self, task, runs_dir, progress, batch, version):
+        if batch:
+            batch_name(batch)
+
+        def name_in_use(name):
+            batches = self.root / "batches"
+            if batch:
+                return (batches / batch / "runs" / name).exists()
+            return (batches / name).exists()
+
+        with self.locked():
+            report = Report(runs_dir, task, progress, name_in_use=name_in_use)
+            return report, self._join_locked(task, report, batch, version)
 
     def join(self, task, report, batch, requested=None):
+        with self.locked():
+            return self._join_locked(task, report, batch, requested)
+
+    def _join_locked(self, task, report, batch, requested):
         batch = batch_name(batch or report.path.name)
         directory = self.root / "batches" / batch
         namespace = task.factor_library_scope + "-" + task.research_price
         contract = task.model_dump(mode="json", include={"train", "validation", "admission", "test", "horizon",
-                                                          "signal_time", "adjustment", "universe"})
-        contract["universe"] = sorted(contract["universe"])
+                                                          "signal_time", "adjustment", "universe", "factor_library_rules"})
+        if task.dynamic_universe:
+            contract["market"] = task.market
+            contract["universe"] = "+".join(sorted(task.universe.split("+")))
+        else:
+            contract["universe"] = sorted(contract["universe"])
         contract.update(namespace=namespace, evaluator=task.evaluator_version, policy=POLICY)
-        with self.locked():
-            catalog = self._catalog()
-            if batch in catalog["published"]:
-                raise ValueError("factor batch has already been published")
-            meta = directory / "batch.json"
-            if meta.exists():
-                conf = read(meta)
-                if conf["contract"] != contract or requested and requested != conf["version"]:
-                    raise ValueError("factor batch contract or library version mismatch")
-                version = conf["version"]
-            else:
-                if namespace not in catalog["heads"]:
-                    catalog["heads"][namespace] = self._seed()
-                    save(self.root / "catalog.json", catalog)
-                version = catalog["heads"][namespace]
-                while version:
-                    snap = self.snapshot(version)
-                    allowed = snap["selected_through"] is None or snap["selected_through"] <= str(task.train[1])
-                    if allowed and (not requested or version == requested):
-                        break
-                    version = snap["parent"]
-                if not version:
-                    raise ValueError("reference version unavailable for this scope or training cutoff")
-                save(meta, {"version": version, "contract": contract, "task": task.model_dump(mode="json")})
-            members = self.members(version)
-            slot = directory / "runs" / report.path.name
-            slot.mkdir(parents=True, exist_ok=False)
-            lease = (slot / "lease").open("a+b")
-            try:
-                fcntl.flock(lease, fcntl.LOCK_EX)
-                save(slot / "run.json", {"path": str(report.path.resolve())})
-            except BaseException:
-                lease.close()
-                raise
+        catalog = self._catalog()
+        self._migrate(catalog)
+        if batch in catalog["published"]:
+            raise ValueError("factor batch has already been published")
+        meta = directory / "batch.json"
+        version = task.reference_library.digest
+        index = catalog.get("snapshots", {}).get(namespace, {})
+        if requested and requested != version and (version not in index or index.get(requested) != index[version]):
+            raise ValueError("requested version does not match the task snapshot")
+        if meta.exists():
+            conf = read(meta)
+            conf["contract"].setdefault("factor_library_rules", FactorLibraryRules().model_dump())
+            if conf["contract"] != contract or version not in index or index.get(conf["version"]) != index[version]:
+                raise ValueError("factor batch contract or library version mismatch")
+            version = conf["version"]
+        else:
+            # Archive this exact input even if it lives outside the writable publication store.
+            self._store_snapshot(catalog, namespace, task.reference_library.document)
+            catalog["heads"].setdefault(namespace, version)
+            save(self.root / "catalog.json", catalog)
+            save(meta, {"version": version, "contract": contract, "task": task.model_dump(mode="json")})
+        members = self.members(version)
+        slot = directory / "runs" / report.path.name
+        slot.mkdir(parents=True, exist_ok=False)
+        lease = (slot / "lease").open("a+b")
+        try:
+            fcntl.flock(lease, fcntl.LOCK_EX)
+            save(slot / "run.json", {"path": str(report.path.resolve())})
+        except BaseException:
+            lease.close()
+            raise
         return LibraryRun(self, batch, version, members, slot, lease)
 
     def _submissions(self, directory):
@@ -182,7 +238,7 @@ class FactorLibrary:
             path = slot / "frozen.json"
             if not path.exists() and (slot / "run.json").exists():
                 # Recover a kill between the canonical freeze and its batch copy.
-                path = Path(read(slot / "run.json")["path"]) / "submissions/final.json"
+                path = Path(read(slot / "run.json")["path"]) / "submission/factor.json"
             submissions[slot.name] = read(path)["source"] if path.exists() else None
         return submissions
 
@@ -194,6 +250,7 @@ class FactorLibrary:
         with self.locked():
             catalog = self._catalog()
             receipt_path = directory / "publication.json"
+            self._migrate(catalog)
             if batch in catalog["published"]:
                 return read(receipt_path)
             if not (directory / "batch.json").exists():
@@ -203,24 +260,34 @@ class FactorLibrary:
             base = conf["version"]
             if conf["contract"]["policy"] != POLICY:
                 raise ValueError("factor batch uses a different admission policy")
-            if catalog["heads"][namespace] != base:
+            index = catalog["snapshots"][namespace]
+            if index[catalog["heads"][namespace]] != index[base]:
                 raise ValueError("reference library advanced; batch retained on its original version")
             sources = self._submissions(directory)
-            task = Task.model_validate(conf["task"])
+            # Older batches predate task-file paths. Their archived base is authoritative as well.
+            task = Task.model_validate({**conf["task"], "factor_library_path": self.root / index[base]})
+            pinned_rules = conf["contract"].get("factor_library_rules")
+            rules = FactorLibraryRules.model_validate(pinned_rules) if pinned_rules is not None else FactorLibraryRules()
+            if task.factor_library_rules != rules:
+                raise ValueError("factor batch contract and task disagree on factor_library_rules")
             members = {m["id"]: m for m in self.members(base)}
             originals = set(members)
             # Publication recomputes evidence using the scoring contract pinned at batch creation.
             evaluator = conf["contract"]["evaluator"]
             if evaluator != task.evaluator_version and evaluator not in LEGACY_LIBRARY_FACTOR_VERSIONS:
                 raise ValueError(f"unsupported batch evaluator: {evaluator}")
-            evidence = self._select(task, sources, members, skill, legacy_ir=evaluator in LEGACY_LIBRARY_FACTOR_VERSIONS)
+            evidence = self._select(task, sources, members, skill, evaluator=evaluator)
             added, removed = members.keys() - originals, originals - members.keys()
             version = base
             if added or removed:
-                for key in sorted(added):
-                    self._store_factor(members[key])
-                version = self._snapshot(base, members, str(task.admission[1]), added, removed)
-            receipt = {"batch": batch, "base": base, "version": version, "policy": POLICY, "decisions": evidence}
+                manifest = {"parent": base, "selected_through": str(task.admission[1]), "policy": POLICY,
+                            "added": sorted(added), "removed": sorted(removed)}
+                if pinned_rules is not None:
+                    manifest["factor_library_rules"] = pinned_rules
+                version = self._write_snapshot(catalog, namespace, manifest, members.values())
+            receipt = {"batch": batch, "base": base, "version": version, "policy": POLICY,
+                       "snapshot_path": catalog["snapshots"][namespace][version],
+                       "factor_library_rules": rules.model_dump(), "decisions": evidence}
             save(receipt_path, receipt)
             catalog["heads"][namespace] = version
             catalog["published"][batch] = version
@@ -228,7 +295,7 @@ class FactorLibrary:
             return receipt
 
     @staticmethod
-    def _select(task, sources, members, skill, *, legacy_ir=False):
+    def _select(task, sources, members, skill, *, evaluator=None):
         evidence = {}
         groups = {}
         for run, source in sorted(sources.items()):
@@ -244,9 +311,10 @@ class FactorLibrary:
             group[1].append(run)
         if not groups:
             return evidence
-        session = Session(task, skill, lambda *args, **kwargs: None)
-        val = FactorStage(task, session, "validation")
-        adm = FactorStage(task, session, "admission")
+        session = Session(task, skill, lambda *args, **kwargs: None,
+                          snapshot_store=skill.store if task.dynamic_universe and hasattr(skill, "store") else None)
+        val = FactorStage(task, session, "validation", evaluator=evaluator)
+        adm = FactorStage(task, session, "admission", evaluator=evaluator)
         ordered = []
         for key, (factor, runs) in groups.items():
             item = {"id": key, "source": factor["source"], "source_run": runs[0]}
@@ -254,11 +322,12 @@ class FactorLibrary:
             try:
                 for name, stage in (("validation", val), ("admission", adm)):
                     values = stage.values(factor["source"])
-                    item[name] = stage.score(values, members.values(), legacy_ir=legacy_ir)
+                    item[name] = stage.score(values, members.values(), evaluator=evaluator)
             except CandidateError as exc:
                 item.update(status="rejected", reason=str(exc))
                 continue
-            if not all(quality(item[stage]) for stage in ("validation", "admission")):
+            if not all(quality(item[stage], min_valid_days=task.factor_library_rules.min_valid_days)
+                       for stage in ("validation", "admission")):
                 item.update(status="rejected", reason="quality_gate")
                 continue
             ordered.append((-item["admission"]["rank_ic"], key))
@@ -285,10 +354,9 @@ class FactorLibrary:
         return evidence
 
 
-class LibraryRun:
-    def __init__(self, store, batch, version, members, slot, lease):
-        self.store, self.batch, self.version = store, batch, version
-        self.members, self.slot, self.lease = members, slot, lease
+class FactorReference:
+    def __init__(self, version, members):
+        self.version, self.members = version, members
         self.stages = {}
 
     def listing(self, offset=0, limit=20):
@@ -302,6 +370,12 @@ class LibraryRun:
             self.stages[stage] = FactorStage(task, session, stage)
         evaluation = self.stages[stage]
         return evaluation.score(evaluation.values(source), self.members)
+
+
+class LibraryRun(FactorReference):
+    def __init__(self, store, batch, version, members, slot, lease):
+        super().__init__(version, members)
+        self.store, self.batch, self.slot, self.lease = store, batch, slot, lease
 
     def freeze(self, source):
         save(self.slot / "frozen.json", {"source": source})

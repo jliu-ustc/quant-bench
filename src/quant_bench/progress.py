@@ -7,14 +7,17 @@ import time
 import traceback
 
 from .contracts import FACTOR_IR_STD_ATOL
-from .diagnostics import redact, secret_values
+from .report import redact, secret_values
+from .report import RunLogExists
 
 
 COLORS = {"DEBUG": 36, "INFO": 36, "WARNING": 33, "ERROR": 31, "CRITICAL": 31}
 SCREENING = {"validation": "验证复核", "admission": "入库评估"}
 PERIODS = {"train": "训练期（1/3）", "validation": "验证期（2/3）", "test": "测试期（3/3，尚未评分）"}
-RESEARCH = {"run_python": "运行研究代码", "get_data": "查询行情", "compute_result": "计算研究结果",
-            "aggregate_result": "汇总研究结果", "search_research": "检索研究资料", "read_research": "读取研究资料"}
+RESEARCH = {"get_financial_statements": "查询已披露财报", "run_python": "运行研究代码", "get_market_bars": "查询行情", "compute_result": "计算研究结果",
+            "aggregate_result": "汇总研究结果", "search_papers": "检索论文", "read_document": "读取研究资料",
+            "search_news": "检索新闻和公告", "browse_code": "查阅代码", "summarize_market_bars": "统计行情",
+            "get_trading_calendar": "查询交易日历", "get_universe_members": "查询指数成分", "get_symbol_meta": "查询证券信息"}
 DIALOGUE_LABELS = {"system": "系统提示", "tools": "工具定义", "user": "任务输入", "assistant": "模型回复",
                    "call": "工具参数", "result": "工具返回", "error": "工具错误", "interrupted": "模型中断"}
 
@@ -115,10 +118,14 @@ class TerminalProgress:
         directory.mkdir(mode=0o700, exist_ok=True)
         path = directory / f"{run_path.name}.log"
         with self.lock:
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            try:
+                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            except FileExistsError as exc:
+                raise RunLogExists(path) from exc
             self.log = PrivateLog(os.fdopen(fd, "w", encoding="utf-8", errors="backslashreplace"), self.redact)
             self._line("初始化", f"运行日志：{path}")
             self._line("初始化", f"结果目录：{run_path}")
+        return path
 
     def _line(self, label, message, level="INFO"):
         self.last = self.clock()
@@ -247,8 +254,14 @@ class TerminalProgress:
                 status = info["status"]
                 if info.get("agent_error"):
                     self._line("Agent", info["agent_error"], "ERROR")
+                if status == "frozen":
+                    self._line("提交", "答案已冻结，等待独立评分")
+                    return
                 if status == "scored":
                     self._line("结果", "评分结果已写入 result.json")
+                    return
+                if status == "no_valid_score":
+                    self._line("结果", "必测区间存在无效夏普比率，已保留逐期结果，本场无有效得分", "WARNING")
                     return
                 code = re.fullmatch(r"agent_exit_(-?\d+)", status)
                 failure_stage = info.get("failure_stage")
@@ -272,7 +285,7 @@ class TerminalProgress:
                 self._line(stage, reason, "ERROR")
 
 
-def print_score_table(result, stream):
+def print_score_table(result, stream, *, log_path=None, run_path=None, run_info=None):
     from rich import box
     from rich.align import Align
     from rich.console import Console
@@ -281,22 +294,30 @@ def print_score_table(result, stream):
 
     table = Table(title="评测结果", title_style="bold", box=box.ROUNDED, border_style="cyan",
                   header_style="bold cyan", highlight=False)
-    table.add_column("分组", style="bold", vertical="top")
-    table.add_column("项目")
+    table.add_column("分组", style="bold", vertical="top", overflow="fold")
+    table.add_column("项目", overflow="fold")
     table.add_column("结果", overflow="fold")
-    table.add_row("运行信息", "任务", result["task_id"])
-    table.add_row("", "智能体", result.get("harness", "—"))
-    table.add_row("", "评分器", result["evaluator"])
-    table.add_row("", "试评次数", str(result["trial_count"]))
-    table.add_row("", "耗时", f"{result['seconds']:.2f} 秒")
-    if result.get("usage") is not None:
-        table.add_row("", "Token 用量", f"{result['usage']:,}")
-    if result.get("factor_batch"):
-        table.add_row("", "因子批次", result["factor_batch"])
+    if run_info is None:
+        table.add_row("运行信息", "任务", result["task_id"])
+        table.add_row("", "智能体", result.get("harness", "—"))
+        table.add_row("", "评分器", result["evaluator"])
+        if "python_calls" in result:
+            table.add_row("", "Python 执行次数", f'{result["python_calls"]}/{result["max_python_calls"]}')
+        table.add_row("", "试评次数", str(result["trial_count"]))
+        table.add_row("", "耗时", f"{result['seconds']:.2f} 秒")
+        if result.get("usage") is not None:
+            table.add_row("", "Token 用量", f"{result['usage']:,}")
+        if result.get("factor_batch"):
+            table.add_row("", "因子批次", result["factor_batch"])
+    else:
+        for index, (label, value) in enumerate(run_info):
+            table.add_row("运行信息" if index == 0 else "", label, Text(str(value)))
 
-    labels = {"rank_ic": "RankIC", "rank_icir": "RankICIR", "ic": "IC", "icir": "ICIR",
+    labels = {"incremental_ic": "增量 IC", "robust_incremental_ic": "稳健增量 IC",
+              "top_quintile_return": "最高五分组毛收益", "long_short_return": "高低组毛收益差",
+              "rank_ic": "RankIC", "rank_icir": "RankICIR", "ic": "IC", "icir": "ICIR",
               "ic_daily_std": "每日 IC 标准差", "rank_ic_daily_std": "每日 RankIC 标准差",
-              "mse": "MSE", "arr": "年化收益率", "sr": "夏普比率", "cr": "卡玛比率",
+              "mse": "MSE", "mse_bps2": "MSE（bp²）", "rmse_bps": "RMSE（bp）", "arr": "年化收益率", "sr": "夏普比率", "cr": "卡玛比率",
               "mdd": "最大回撤", "mean_turnover": "日均换手率", "eligibility": "评分资格",
               "pairs": "有效股票日", "eligible_pairs": "应评股票日", "n_dates": "有得分的交易日",
               "valid_days": "有效交易日", "eligible_days": "可排名交易日", "sessions": "回测交易日",
@@ -312,15 +333,33 @@ def print_score_table(result, stream):
                 "indeterminate": "不可判定", "ok": "可判定", "no_eligible_days": "没有可排名交易日",
                 "missing_scores": "因子值缺失", "insufficient_valid_days": "有效交易日不足"}
 
-    metrics = result.get("metrics", {})
+    metrics = result.get("metrics") or {}
     ir_std = {"icir": "ic_daily_std", "rank_icir": "rank_ic_daily_std"}
 
+    if result.get("primary_metric") == "rank_ic":
+        labels["rank_ic"] = "RankIC（主指标）"
+
     def metric_rows(key, value):
+        if key == "windows":
+            for window in value:
+                label = " 至 ".join(window["period"])
+                for title, side in (("基线", "baseline"), ("候选", "candidate")):
+                    data = window[side]
+                    sr = "无有效值" if data["sr"] is None else f"{data['sr']:.6g}"
+                    yield f"{label} {title}", (f"夏普 {sr}，最大回撤 {data['mdd']:.2%}，"
+                                           f"日均换手 {data['mean_turnover']:.2%}，费用 {data['fees']:.2f}")
+                delta = window["delta_sr"]
+                yield f"{label} 增量", "无有效值" if delta is None else f"{delta:+.6g}"
+            return
         if isinstance(value, dict):
             for field, item in value.items():
+                if field == "mse" and "mse_bps2" in value:
+                    continue
                 yield from metric_rows(f"{key}.{field}", item)
             return
-        if key == "reasons":
+        if key == "rank_ic" and value is None and result.get("primary_metric") == "rank_ic" and metrics.get("valid_days") == 0:
+            value = "不可评估（有效排名日为 0）"
+        elif key == "reasons":
             value = "、".join(statuses.get(reason, reason) for reason in value) or "—"
         elif key in ir_std and value == 0 and ir_std[key] in metrics:
             std = metrics[ir_std[key]]
@@ -337,10 +376,16 @@ def print_score_table(result, stream):
         yield key, "—" if value is None else str(value)
 
     primary = result.get("primary_metric") or ("rank_ic" if "rank_ic" in metrics else "arr")
+    labels.update(valid_windows="有效区间数", audit_class="诊断类别", audit_score="诊断总分", verdict_correct="判型正确", reproduced="反例复现",
+                  fix_rate="错误消除率", preservation_rate="功能保留率", median_delta_sr="夏普比率增量中位数",
+                  win_rate="胜出区间比例", fees="交易费用", repair_rate="修复通过率", delta_sr="夏普比率增量", baseline_sr="基线夏普比率",
+                  **{"model.mse_bps2":"模型 MSE（bp²）", "model.rmse_bps":"模型 RMSE（bp）"})
     groups = {"隐藏回测": [], "参考因子": []}
     order = {key: i for i, key in enumerate(labels)}
     order[primary] = -1
     for key in metrics:
+        if key == "mse" and "mse_bps2" in metrics:
+            continue
         group = "参考因子" if key == "library_similarity" else "隐藏回测"
         groups[group].extend(metric_rows(key, metrics[key]))
     for group, rows in groups.items():
@@ -350,4 +395,11 @@ def print_score_table(result, stream):
             for index, (key, value) in enumerate(rows):
                 style = "bold" if key == primary else ""
                 table.add_row(group if index == 0 else "", Text(labels.get(key, key), style=style), Text(value, style=style))
+    if log_path is not None or run_path is not None:
+        table.add_section()
+        group = "文件位置"
+        for label, path in (("运行日志", log_path), ("结果目录", run_path)):
+            if path is not None:
+                table.add_row(group, label, Text(str(path)))
+                group = ""
     Console(file=stream, markup=False, highlight=False).print(Align.center(table, pad=False))
