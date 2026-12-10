@@ -35,6 +35,7 @@ class PackageTests(unittest.TestCase):
                 public_package(task, public)
                 prompt = (public / "instruction.md").read_text()
                 self.assertTrue(prompt.startswith("You are "))
+                self.assertIn(f"Task ID: {task.id}.", prompt)
                 self.assertEqual(prompt.count(task.objective), 1)
                 headings = [line for line in prompt.splitlines() if line.startswith("## ")]
                 self.assertEqual(headings, ["## Objective", "## Raw inputs", "## Submission", "## Evaluation", "## Tools and budget"])

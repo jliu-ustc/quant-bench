@@ -162,7 +162,7 @@ def instructions(task, *, skill_file=None, gpu=None):
     else:
         feedback = "This task allows zero validation trials. Submit directly."
     universe = task.universe if task.dynamic_universe else ", ".join(task.universe)
-    inputs = [f"Market: {task.market.upper()}. Stock universe: {universe}.", visibility,
+    inputs = [f"Task ID: {task.id}. Market: {task.market.upper()}. Stock universe: {universe}.", visibility,
               price + " Volume is the original number of shares traded.",
               f"Research documents must have been public by {task.research_deadline.isoformat()}.", *task_inputs]
     tools = [f"Research time: {task.timeout_seconds} seconds.",
