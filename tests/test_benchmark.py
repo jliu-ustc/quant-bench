@@ -82,7 +82,7 @@ class BenchmarkTests(unittest.TestCase):
         from quant_bench.harbor.matrix import task_path
         for path in (ROOT / "tasks").glob("*/*/task.yaml"):
             self.assertEqual(task_path(path.parent.name, ROOT), path)
-        self.assertEqual(len(list((ROOT / "tasks").glob("*/*/task.yaml"))), 70)
+        self.assertEqual(len(list((ROOT / "tasks").glob("*/*/task.yaml"))), 60)
 
     def test_public_price_and_submission_instructions(self):
         for kind in ("factor", "portfolio", "prediction"):

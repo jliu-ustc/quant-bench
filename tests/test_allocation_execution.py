@@ -15,7 +15,7 @@ from quant_bench.walk_forward import aggregate
 
 class AllocationExecutionTests(unittest.TestCase):
     def setUp(self):
-        self.task = Task.load("tasks/portfolio/portfolio_us_1d_easy/task.yaml")
+        self.task = Task.load("Legacy/tasks/portfolio/portfolio_us_1d_easy/task.yaml")
         self.rules = self.task.portfolio
         self.dates = pd.bdate_range("2025-01-01", periods=28)
         index = pd.MultiIndex.from_product([["A"], self.dates], names=["symbol", "date"])

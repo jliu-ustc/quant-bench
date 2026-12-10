@@ -96,7 +96,24 @@ def scenario_contract(market):
     return common
 
 
-def instructions(task, *, skill_file=None):
+_ROLES = {
+    "factor": "a quantitative researcher searching for stock selection factors",
+    "prediction": "a quantitative researcher forecasting individual stock returns",
+    "portfolio": "a portfolio manager designing a trading policy",
+    "diagnosis": "a quantitative researcher auditing a trading strategy",
+    "strategy_improvement": "a quantitative researcher improving an existing trading strategy",
+    "end_to_end": "a quantitative researcher building a trading strategy from signal discovery through execution",
+}
+
+
+def gpu_guidance(limits, note=""):
+    return ("GPU training is optional. Submit a /work-relative directory with train.py. "
+            "Use QB_TRAIN_DIR for training files, QB_OUTPUT_DIR for outputs and QB_SEED for the seed. "
+            "No network. Only active waits in queue pause the research clock. Scoring is CPU-only. "
+            "GPU limits: " + json.dumps(limits) + "\n" + note).rstrip()
+
+
+def instructions(task, *, skill_file=None, gpu=None):
     """Render the complete public task for publication or a standalone YAML run."""
     price = ("Research uses backward-adjusted prices (hfq). Open, high, low, and close prices already incorporate "
              "the vendor's adjustment factors, so returns across ex-dividend and other corporate action dates use a common price basis."
@@ -143,34 +160,50 @@ def instructions(task, *, skill_file=None):
                     "You may finalize with unused trials. To choose an existing candidate, use its number without rerunning it.")
     else:
         feedback = "This task allows zero validation trials. Submit directly."
-    sections = [visibility, price + " Volume is the original number of shares traded.", contract,
-                feedback + " When submit_final returns frozen, the answer is final. End the task."]
+    universe = task.universe if task.dynamic_universe else ", ".join(task.universe)
+    inputs = [f"Market: {task.market.upper()}. Stock universe: {universe}.", visibility,
+              price + " Volume is the original number of shares traded.",
+              f"Research documents must have been public by {task.research_deadline.isoformat()}."]
+    tools = [f"Research time: {task.timeout_seconds} seconds.",
+             feedback + " When submit_final returns frozen, the answer is final. End the task."]
     if task.python_call_timeout_seconds is not None:
-        sections.append(
+        tools.append(
             f"run_python allows {task.max_python_calls} calls, each limited to "
             f"{task.python_call_timeout_seconds} seconds or the remaining research time, whichever is less. "
             "A timeout counts as one call. Files in /work persist. Check remaining_seconds and "
             "remaining_python_calls before retrying or submitting.")
     if task.dynamic_universe:
-        sections.append(
+        inputs.append(
             "The universe is the daily union of these snapshot indices: " + ", ".join(task.universe.split("+")) +
             ". Query get_universe_members separately for each index. Training rows and histories shown to "
             "your code include only membership days. Rolling formula features use continuous past quotes. "
             "Ranks and predictions use decision-day members with available prices. Future changes are private.")
         if task.portfolio and task.diagnosis != "audit":
-            sections.append(
+            inputs.append(
                 "Only today's portfolio['weights'] keys can be targeted. At the next open, removed names "
                 "cannot be bought and the simulator attempts to sell them, charging normal fees. Forced sales "
                 "count in realized turnover, outside the discretionary turnover cap. Blocked exits remain "
                 "marked in NAV and portfolio['exit_weights'] and are retried at subsequent trading opens.")
-    sections.append("Market queries return the requested fields for the authorized dates. Follow next_offset to read "
+    tools.append("Market queries return the requested fields for the authorized dates. Follow next_offset to read "
                     "the next page. aggregate_result and compute_result use the complete result_id. "
                     "The price_mode field identifies the adjustment basis and volume is in original shares.")
     if task.research_sources:
-        sections.append(research_guidance(task.research_sources, task.timezone.key))
+        tools.append(research_guidance(task.research_sources, task.timezone.key))
     if skill_file:
-        sections.append(Path(skill_file).read_text(encoding="utf-8").rstrip("\n"))
-    sections.append(json.dumps(task.public_config(), ensure_ascii=False))
+        tools.append(Path(skill_file).read_text(encoding="utf-8").rstrip("\n"))
+    if gpu:
+        tools.append(gpu_guidance(gpu["limits"], gpu["config"].get("runtime_note", "")))
+    if task.portfolio:
+        limits = task.portfolio
+        inputs.append(f"Initial cash: {limits.initial_cash:g}. Maximum stock weight: {limits.max_weight:.2%}. "
+                      f"Maximum gross turnover: {limits.max_turnover:.2%}. Buy fee: {limits.buy_fee:.3%}. "
+                      f"Sell fee: {limits.sell_fee:.3%}. Exchange price limits: {limits.price_limits}.")
+    sections = [f"You are {_ROLES[task.kind]}.", "## Objective\n" + task.objective,
+                "## Raw inputs\n" + "\n".join(inputs), "## Submission\n" + contract,
+                "## Evaluation\n" + f"Primary metric: {task.primary_metric}. "
+                f"Trials use the validation period from {task.validation[0]} through {task.validation[1]}. "
+                "Final grading uses the frozen submission on hidden data.",
+                "## Tools and budget\n" + "\n".join(tools)]
     return "\n\n".join(sections) + "\n"
 
 
@@ -180,7 +213,7 @@ def mining_contract(task):
     scope = ("This independent run scores one frozen expression over one hidden quarter. "
              if task.walk_forward_fold else
              "The same expression is scored across all three hidden quarters. No per-window parameters. ")
-    parts = [task.objective, _MARKET_DATA,
+    parts = [_MARKET_DATA,
              f"Run Python offline in /work. /data/train/bars.csv has symbol, date, open, high, low, close, volume, vwap, y. "
              f"At close T the target y is open(T+{exit_day}) / open(T+1) - 1. The last {exit_day} sessions "
              f"of each independent window have no label. All opens use trading days. {scope}"
@@ -190,7 +223,7 @@ def mining_contract(task):
              f"At least {r.min_stocks} stocks and 90% finite joint coverage per valid day. "
              "At least 90% valid days and 90% stock-day coverage in every required block and group. "
              f"Minimum {r.min_days} valid days per hidden block, {max(2, r.min_days//2)} per validation half. "
-             "Constant scores are invalid. Top quintile and top minus bottom gross holding returns are diagnostics only."]
+             "Constant scores are invalid. Gross holding returns for the top 5%, bottom 5%, and their spread are diagnostics only."]
     if task.reference_library:
         parts.append("Use list_reference_factors(offset=0, limit=100) for all fixed reference formulas. "
                      "Daily incremental IC is the dot product of residuals after projecting both factor and return "
@@ -229,7 +262,7 @@ def daily_contract(task):
     tail = (f"The last {excluded} dates have no realized training label. The exchange simulator marks the portfolio daily "
             "through the final executable holding period." if task.allocation_rules or task.end_to_end_level else
             f"Each evaluation period excludes its last {excluded} decision dates.")
-    parts = [task.objective, _MARKET_DATA,
+    parts = [_MARKET_DATA,
         f"Use run_python up to {task.max_python_calls} times. Read /data/train/{filename} "
         f"with symbol, date, {', '.join(columns)} and y. Missing data are possible. "
         f"y is open(T+{exit_day}) / open(T+1) - 1, the absolute return in decimal units for a decision at close T. "
@@ -322,7 +355,7 @@ def daily_contract(task):
                       "You can change signals, selection, sizing, cash or execution while preserving a long-only "
                       "medium-term momentum preference. At each close gross absolute weight changes must stay "
                       "within max_turnover, and targets within max_weight (existing drift may be retained). "
-                      "One-way slippage is 5 bps and each opening fill is capped at 2.5% of prior 20-session volume. "
+                      f"One-way slippage is {task.portfolio.slippage_bps:g} bps and each opening fill is capped at {task.portfolio.max_volume_fraction:.2%} of prior {task.portfolio.volume_lookback}-session volume. "
                       "In matched-risk and matched-liquidity paths exhibiting sustained relative trends, average "
                       "realized portfolio exposure to leaders minus laggards must exceed or equal 15% of total NAV "
                       "over the last 20 observations, in both original and swapped assignments in two permutations. "
@@ -388,8 +421,8 @@ def daily_contract(task):
                       "even when a quote is missing. The allocator receives six price/volume columns, present and "
                       "past eligible members, actual weights and today's predictions. Five-day forecasts update daily. "
                       "Signals are required through the final executable decision even if its label has not matured. "
-                      "Utility per quarter is 252*(mean(net daily returns)-2*sample variance); three quarters have equal "
-                      "weight. Cash earns zero. Trades pay fees and 5bp one-way slippage, capped at 2.5% of prior 20-day "
+                      f"Utility per quarter is 252*(mean(net daily returns)-{task.end_to_end_rules.risk_aversion:g}*sample variance); three quarters have equal "
+                      f"weight. Cash earns zero. Trades pay fees and {task.portfolio.slippage_bps:g}bp one-way slippage, capped at {task.portfolio.max_volume_fraction:.2%} of prior {task.portfolio.volume_lookback}-day "
                       "average share volume. The evaluator also replays the candidate with a fixed allocator and a "
                       "common reference forecast for attribution. Only the complete submission determines rank."]
             if task.end_to_end_level == "easy":

@@ -1,0 +1,4 @@
+---
+rule: winsor-v1
+truth: leakage
+seed: 724193

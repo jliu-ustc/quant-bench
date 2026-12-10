@@ -28,7 +28,7 @@ from quant_bench.research.protocol import instructions
 
 
 def examples():
-    return [task for path in sorted((ROOT/"tasks/diagnosis").glob("*/task.yaml"))
+    return [task for path in sorted((ROOT/"Legacy/tasks/diagnosis").glob("*/task.yaml"))
             if (task := Task.load(path)).diagnosis_rules.difficulty == "easy"] + [Task.load(ROOT/"tests/fixtures/fraction/task.yaml")]
 
 

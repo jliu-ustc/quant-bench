@@ -14,7 +14,7 @@ from quant_bench.walk_forward import expand
 
 class ForecastTests(unittest.TestCase):
     def test_contracts(self):
-        tasks = [Task.load(p) for p in (ROOT/"tasks/prediction").glob("*/task.yaml")]
+        tasks = [Task.load(p) for p in (ROOT/"Legacy/tasks/prediction").glob("*/task.yaml")]
         self.assertEqual(len(tasks),12)
         self.assertEqual(sum(len(expand(t)) for t in tasks),36)
         for t in tasks:
@@ -29,7 +29,7 @@ class ForecastTests(unittest.TestCase):
             self.assertNotEqual(rules_digest(t),rules_digest(t.model_copy(update={"horizon":3})))
 
     def test_membership_is_stable_and_disjoint(self):
-        task=Task.load(ROOT/"tasks/prediction/prediction_us_5d_hard/task.yaml")
+        task=Task.load(ROOT/"Legacy/tasks/prediction/prediction_us_5d_hard/task.yaml")
         symbols=[f"S{i}" for i in range(500)]
         store=Mock()
         store.calendar.return_value=pd.bdate_range("2023-01-01","2026-03-31")
@@ -44,7 +44,7 @@ class ForecastTests(unittest.TestCase):
     def test_custom_partition_matches_real_training_membership(self):
         from quant_bench.contracts import PredictionRules
         from quant_bench.evaluation.prediction import task_cohort
-        task = Task.load(ROOT/"tasks/prediction/prediction_us_5d_hard/task.yaml")
+        task = Task.load(ROOT/"Legacy/tasks/prediction/prediction_us_5d_hard/task.yaml")
         task.prediction_rules = PredictionRules(cohort_seed="other", cohort_splits=(40, 60))
         symbols = [f"S{i}" for i in range(200)]
         store = Mock()

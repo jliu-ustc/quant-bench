@@ -15,7 +15,7 @@ from quant_bench.contracts import DataUnavailable
 from quant_bench.data.online import research_guidance
 from .config import AuditRejection, DEFAULT_SOURCES, GatewayConfig
 from .pipeline import ResearchGateway
-from ..protocol import instructions
+from ..protocol import gpu_guidance, instructions
 
 
 def build_gateway_instructions(config: GatewayConfig) -> str:
@@ -61,12 +61,8 @@ def build_research_mcp_server(gateway: ResearchGateway, *, run=None, on_freeze=N
         guidance = build_gateway_instructions(gateway.config)
     else:
         guidance = getattr(run, "task_instruction", None) or instructions(run.task, skill_file=skill_file)
-    if getattr(run, "gpu", None):
-        guidance = ("GPU training is optional. Submit a /work-relative directory with train.py. "
-                    "Use QB_TRAIN_DIR for the same training files, QB_OUTPUT_DIR for outputs, QB_SEED for the seed. "
-                    "No network. Only active waits in queue pause the research clock. Scoring is CPU-only. "
-                    "GPU limits: " + json.dumps(run.gpu.limits) + "\n"
-                    + run.gpu.cfg.get("runtime_note", "") + "\n\n" + guidance)
+    if getattr(run, "gpu", None) and not getattr(run, "task_instruction", None):
+        guidance += "\n" + gpu_guidance(run.gpu.limits, run.gpu.cfg.get("runtime_note", "")) + "\n"
     server = MCPServer("quant-bench" if run else "quant-bench-research", instructions=guidance)
 
     async def dispatch(ctx, name, args, request_id, *, client_tokens=None):

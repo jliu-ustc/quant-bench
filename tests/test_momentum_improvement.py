@@ -16,7 +16,7 @@ from quant_bench.run_config import resource_root
 
 class MomentumImprovementTests(unittest.TestCase):
     def setUp(self):
-        self.task = Task.load(resource_root() / "tasks/strategy_improvement/momentum_us_easy/task.yaml")
+        self.task = Task.load(resource_root() / "Legacy/tasks/strategy_improvement/momentum_us_easy/task.yaml")
 
     def test_mirrored_prices_and_exposure_gate(self):
         names = [f"S{i:03}" for i in range(100)]

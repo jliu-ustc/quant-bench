@@ -71,7 +71,7 @@ class GPU(unittest.TestCase):
             self.assertTrue(set(TOOLS) <= {t.name for t in asyncio.run(server.list_tools())})
             self.assertNotIn("charged_group",server.instructions)
         self.assertFalse(eligible(sample("diagnosis")))
-        improved = Task.load(Path(__file__).resolve().parents[1] / "tasks/strategy_improvement/rebalance_medium_001/task.yaml")
+        improved = Task.load(Path(__file__).resolve().parents[1] / "Legacy/tasks/strategy_improvement/rebalance_medium_001/task.yaml")
         self.assertTrue(eligible(improved))
         for k in ("factor", "portfolio","prediction","end_to_end"):
             self.assertTrue(eligible(sample(k)))

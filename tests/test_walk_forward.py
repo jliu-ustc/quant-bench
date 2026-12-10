@@ -20,7 +20,7 @@ from quant_bench.baselines.factor import METHODS, alpha158, genetic_programming,
 class WalkForwardTests(unittest.TestCase):
     def test_calendar_and_scope(self):
         for kind in ("factor", "prediction", "portfolio", "end_to_end", "diagnosis"):
-            task = Task.load(next((ROOT / "tasks" / kind).glob("*_cn_*/task.yaml")))
+            task = Task.load(next(p for p in sorted((ROOT / "Legacy/tasks" / kind).glob("*_cn_*/task.yaml")) if kind == "diagnosis" or "easy" in p.parent.name))
             self.assertEqual(expand(task, fixed=True), [task])
             folds = expand(task)
             if kind == "diagnosis":
@@ -43,7 +43,7 @@ class WalkForwardTests(unittest.TestCase):
         self.assertEqual(expand(legacy), [legacy])
 
     def test_reference_cutoff_and_replay(self):
-        base = ROOT / "tasks/factor/factor_cn_5d_hard/task.yaml"
+        base = ROOT / "Legacy/tasks/factor/factor_cn_5d_medium/task.yaml"
         task = Task.load(base)
         for fold in expand(task):
             self.assertEqual(fold.reference_library.document["selected_through"], "2024-12-31")

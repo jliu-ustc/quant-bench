@@ -43,7 +43,7 @@ class EligibilityTests(unittest.TestCase):
             self.assertEqual(grade(t, session, path, None, path), {"test": 2.0})
 
     def test_rules_and_public_budget(self):
-        files = list((ROOT / "tasks/factor").glob("*/task.yaml"))
+        files = list((ROOT / "Legacy/tasks/factor").glob("*/task.yaml"))
         self.assertEqual(len(files), 12)
         for path in files:
             t = Task.load(path)

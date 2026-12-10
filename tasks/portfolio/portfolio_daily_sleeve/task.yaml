@@ -1,0 +1,73 @@
+version: 2
+id: portfolio_daily_sleeve
+kind: portfolio
+difficulty: easy
+market: cn
+objective: Allocate a fixed sleeve of Chinese stocks daily. Retain every required position while maximizing
+  after-cost utility.
+universe:
+- sh600036
+- sh600050
+- sh600056
+- sh600196
+- sh600438
+- sh600519
+- sh601012
+- sh601318
+- sh601888
+- sh601899
+- sh603000
+- sz000002
+- sz000568
+- sz000625
+- sz000858
+- sz002241
+- sz002371
+- sz002460
+- sz002466
+- sz002594
+- sz002603
+- sz002709
+- sz300059
+- sz300274
+- sz300750
+train:
+- 2023-01-01
+- 2024-12-31
+validation:
+- 2025-01-01
+- 2025-06-30
+test:
+- 2025-07-01
+- 2025-09-30
+signal_time: after_close_Asia/Shanghai
+horizon: 1
+adjustment:
+  research: hfq
+research_sources:
+- arxiv
+- openreview
+- github
+- akshare_news
+- akshare_reports
+- cninfo_announcements
+- alternative_news_cctv
+- financial_statements
+rebalance_sessions: 1
+holding_list:
+  method: fixed
+  count: 25
+  minimum_weight: 0.01
+allocation_rules:
+  risk_aversion: 2.0
+  enforce_risk_limit: false
+portfolio:
+  price_limits: directional
+  initial_cash: 1000000
+  max_weight: 0.05
+  max_turnover: 2.0
+  buy_fee: 0.0005
+  sell_fee: 0.0015
+  slippage_bps: 5
+  volume_lookback: 20
+  max_volume_fraction: 0.025

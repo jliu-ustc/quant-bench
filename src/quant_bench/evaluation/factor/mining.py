@@ -61,7 +61,7 @@ def groups(task, session, panel, dates, columns):
 
 def tail_return(values, returns, reverse=False):
     # Split boundary ties evenly, independent of column order.
-    k = max(1, len(values)//5)
+    k = max(1, len(values)//20)
     x = -values if reverse else values
     edge = np.partition(x, k-1)[k-1]
     better = x < edge
@@ -73,7 +73,7 @@ def mean(values):
 
 
 def scenario(raw, labels, refs, mask, minimum):
-    ic, gain, variance, similarities, longs, spreads = [], [], [], [], [], []
+    ic, gain, variance, similarities, longs, shorts, spreads = [], [], [], [], [], [], []
     eligible = pairs = possible = 0
     for row, y, x, keep in zip(raw, labels, refs, mask, strict=True):
         allowed = keep & np.isfinite(y)
@@ -100,13 +100,15 @@ def scenario(raw, labels, refs, mask, minimum):
             similarities.append(f @ reference)
         top = tail_return(v, r, True)
         longs.append(top)
-        spreads.append(top-tail_return(v, r))
+        bottom = tail_return(v, r)
+        shorts.append(bottom)
+        spreads.append(top-bottom)
     std = float(np.std(ic, ddof=1)) if len(ic) > 1 else 0.0
     return dict(eligible_days=eligible, valid_days=len(ic), pairs=pairs, eligible_pairs=possible,
                 coverage=pairs/possible if possible else 0.0,
                 rank_ic=mean(ic), rank_icir=mean(ic)/std if std > 1e-10 else None,
                 positive_ic_rate=mean(np.array(ic) > 0), incremental_ic=mean(gain),
-                residual_variance_ratio=mean(variance), top_quintile_return=mean(longs),
+                residual_variance_ratio=mean(variance), top_5pct_return=mean(longs), bottom_5pct_return=mean(shorts),
                 long_short_return=mean(spreads)), similarities
 
 

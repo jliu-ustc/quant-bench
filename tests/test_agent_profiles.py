@@ -26,7 +26,7 @@ class ProfileTests(unittest.TestCase):
         self.path = self.tmp / "run.yaml"
         self.profile = {"type": "external", "command": [sys.executable, "./my agent.py"],
                         "api_key": "${CLIENT_KEY}", "max_tokens": 8192, "model": "model-a"}
-        self.cfg = {"task": str(ROOT / "tasks/factor/factor_cn_1d_easy/task.yaml"), "runs_dir": "out",
+        self.cfg = {"task": str(ROOT / "tasks/factor/factor_large_cap_daily/task.yaml"), "runs_dir": "out",
                     "harness": "mine", "harnesses": {"mine": self.profile,
                     "unused": {"type": "pi", "api_key": "${UNAVAILABLE_KEY}"}}}
 
@@ -135,7 +135,7 @@ class ProfileTests(unittest.TestCase):
 
     def test_only_selected_profile_is_materialized(self):
         from quant_bench.harbor.matrix import prepare
-        self.cfg.update(matrix=[dict(tasks=["factor_cn_1d_easy"], methods=["mine"], windows=[1])],
+        self.cfg.update(matrix=[dict(tasks=["factor_large_cap_daily"], methods=["mine"], windows=[1])],
                         snapshots={"cn":"market"})
         self.path.write_text(yaml.safe_dump(self.cfg))
         with patch("quant_bench.harbor.matrix.LocalSnapshotStore") as store:

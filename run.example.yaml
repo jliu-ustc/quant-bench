@@ -18,7 +18,7 @@ harnesses:
     model: ${QUANT_BENCH_PI_MODEL}
     max_tokens: 32768
 matrix:
-  - tasks: [factor_cn_1d_easy]
+  - tasks: [factor_large_cap_daily]
     windows: [1]
     methods: [pi]
 

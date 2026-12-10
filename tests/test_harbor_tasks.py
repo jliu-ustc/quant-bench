@@ -23,7 +23,7 @@ class MatrixTests(unittest.TestCase):
         self.directory = Path(tmp)
         self.config = self.directory / "run.yaml"
         self.profile = {"type":"external", "command":["python","./my_client.py"]}
-        self.task = "factor_cn_1d_easy"
+        self.task = "factor_large_cap_daily"
         self.group = dict(tasks=[self.task], methods=["fixture"], windows=[1])
 
     def prepare(self, groups):
