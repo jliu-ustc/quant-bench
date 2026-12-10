@@ -6,6 +6,7 @@ import os
 import shutil
 import sqlite3
 import tempfile
+from contextlib import closing
 from datetime import date, datetime, time as dt_time, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -17,7 +18,7 @@ import pyarrow.parquet as pq
 
 from quant_bench.contracts import DataConflict, DataUnavailable
 from quant_bench.data.session import BAOSTOCK_HFQ, SHANGHAI, TENCENT_BARS
-from quant_bench.data.snapshot.corpus import CORPUS_DDL, CorpusWriter, RESEARCH_SOURCES
+from quant_bench.data.snapshot.corpus import CorpusWriter, LocalResearchStore, RESEARCH_SOURCES
 from quant_bench.data.snapshot.schema import (
     FileEntry,
     SnapshotCoverage,
@@ -191,65 +192,13 @@ def verify_snapshot(
 
 def _truncate_sqlite_corpus(src_db: Path, dst_db: Path, cutoff_date: date, zone=SHANGHAI) -> tuple[FileEntry, list[str], int]:
     cutoff_us = dt_to_utc_us(datetime.combine(cutoff_date, dt_time.max, zone))
-    dst_db.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="qb-corpus-trunc-") as tmp_str:
-        work_dst = Path(tmp_str) / "corpus.sqlite"
-        dst = sqlite3.connect(str(work_dst))
-        src = sqlite3.connect(f"file:{src_db}?mode=ro&immutable=1", uri=True)
-        try:
-            dst.execute("PRAGMA journal_mode = MEMORY;")
-            dst.execute("PRAGMA synchronous = OFF;")
-            dst.execute("PRAGMA foreign_keys = ON;")
-            dst.executescript(CORPUS_DDL)
-
-            rows = src.execute(
-                """
-                SELECT doc_id, source, symbol, broadcast_date, title, abstract,
-                       authors_json, version, url, evidence, mime, truncated,
-                       available_at, available_at_us, sha256, search_tokens
-                FROM documents
-                WHERE available_at_us <= ?
-                ORDER BY rowid
-                """,
-                (cutoff_us,),
-            ).fetchall()
-            dst.executemany(
-                """
-                INSERT INTO documents (
-                    doc_id, source, symbol, broadcast_date, title, abstract,
-                    authors_json, version, url, evidence, mime, truncated,
-                    available_at, available_at_us, sha256, search_tokens
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                rows,
-            )
-            ft_rows = src.execute(
-                """
-                SELECT f.doc_id, f.fulltext_zlib, f.fulltext_sha256, f.char_length
-                FROM document_fulltext f
-                JOIN documents d ON d.doc_id = f.doc_id
-                WHERE d.available_at_us <= ?
-                """,
-                (cutoff_us,),
-            ).fetchall()
-            dst.executemany(
-                "INSERT INTO document_fulltext (doc_id, fulltext_zlib, fulltext_sha256, char_length) VALUES (?, ?, ?, ?)",
-                ft_rows,
-            )
-            dst.execute("INSERT INTO documents_fts(documents_fts) VALUES('rebuild');")
-            dst.commit()
-            dst.execute("ANALYZE;")
-            dst.execute("PRAGMA journal_mode = DELETE;")
-            dst.execute("VACUUM;")
-            sources = [r[0] for r in dst.execute("SELECT DISTINCT source FROM documents ORDER BY source").fetchall()]
-            doc_count = int(dst.execute("SELECT COUNT(*) FROM documents").fetchone()[0])
-            dst.commit()
-        finally:
-            src.close()
-            dst.close()
-        tmp_dst = dst_db.with_suffix(".sqlite.tmp")
-        shutil.copyfile(work_dst, tmp_dst)
-        os.replace(tmp_dst, dst_db)
+    with closing(LocalResearchStore(src_db)) as previous:
+        sources = tuple(previous.available_sources())
+    with CorpusWriter(dst_db, fresh=True) as writer:
+        writer.copy_sources(src_db, sources, bounds=(-2**63, cutoff_us))
+        counts = writer.finalize()
+    sources = sorted(counts)
+    doc_count = sum(counts.values())
     entry = FileEntry(sha256=sha256_file(dst_db), bytes=dst_db.stat().st_size, rows=doc_count)
     return entry, sources, doc_count
 

@@ -84,6 +84,9 @@ class FinancialStatementTests(unittest.TestCase):
                 with self.subTest(kind=task.kind, enabled=enabled):
                     sources = ("financial_statements", "arxiv") if enabled else ()
                     config = task.model_dump(exclude={"research_sources"})
+                    # This fixture's financial statement belongs to a single stock.
+                    if task.fixed_holdings and symbol not in task.universe:
+                        config["universe"] = [symbol, *task.universe[1:]]
                     if enabled:
                         config["research_sources"] = sources
                     configured = Task.model_validate(config)

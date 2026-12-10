@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, time as dt_time, timedelta
 from typing import Any
 
+from quant_bench.data.snapshot.corpus import STOCK_NEWS_SOURCES, StockNewsQuery
 from quant_bench.data.session import research_visible
 from .config import (
     AuditRejection,
@@ -241,6 +242,7 @@ class IngressAuditor:
         self,
         *,
         query: Any,
+        symbol: str | None = None,
         source: str | None = None,
         as_of: str | None = None,
         offset: Any = 0,
@@ -250,7 +252,7 @@ class IngressAuditor:
         if not isinstance(query, str) or CONTROL_CHARS_RE.search(query):
             raise AuditRejection("REJECT_INVALID_QUERY", "query must be a printable string", field_name="query")
         cleaned = query.strip()
-        if not 1 <= len(cleaned) <= 240:
+        if len(cleaned) > 240 or (not cleaned and symbol is None):
             raise AuditRejection("REJECT_INVALID_QUERY", "query length must be between 1 and 240 characters", field_name="query")
         if type(offset) is not int or offset < 0:
             raise AuditRejection("REJECT_INVALID_OFFSET", "offset must be a non-negative integer", field_name="offset")
@@ -259,13 +261,33 @@ class IngressAuditor:
         cutoff = self.resolve_cutoff(as_of)
         effective_query: Any = cleaned
 
-        if category == "news" and len(sources) > 1:
-            by_date = bool(re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", cleaned.split()[0]))
-            sources = tuple(s for s in sources if (s == "alternative_news_cctv") == by_date)
+        words = cleaned.split(maxsplit=1)
+        first = words[0] if words else ""
+        legacy_stock = bool(CN_PREFIX_RE.fullmatch(first) or
+                            (first in (self.config.universe or ()) and US_TICKER_RE.fullmatch(first)))
+        if category == "news" and source == "all":
+            by_date = bool(re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", first))
+            if symbol is not None or (not legacy_stock and not by_date):
+                sources = tuple(s for s in sources if s in STOCK_NEWS_SOURCES)
+            else:
+                sources = tuple(s for s in sources if (s == "alternative_news_cctv") == by_date)
             if not sources:
                 raise AuditRejection("REJECT_INVALID_QUERY", "no enabled news source accepts this query")
+        if symbol is not None and any(s not in STOCK_NEWS_SOURCES for s in sources):
+            raise AuditRejection("REJECT_INVALID_SYMBOL", "symbol is supported for akshare_news and akshare_reports",
+                                 field_name="symbol")
         single = sources[0] if len(sources) == 1 else None
-        if any(s in SYMBOL_SCOPED_SOURCES for s in sources):
+        if all(s in STOCK_NEWS_SOURCES for s in sources):
+            if symbol is None and legacy_stock:
+                symbol = first
+                cleaned = words[1] if len(words) == 2 else ""
+            if symbol is not None:
+                symbol, _ = infer_symbol_market(symbol)
+                if self.config.universe is not None and symbol not in self.config.universe:
+                    raise AuditRejection("REJECT_SYMBOL_OUT_OF_UNIVERSE", f"stock {symbol!r} is outside the universe",
+                                         field_name="symbol")
+            effective_query = StockNewsQuery(symbol, cleaned)
+        elif any(s in SYMBOL_SCOPED_SOURCES for s in sources):
             symbol = cleaned.split()[0]
             if not SYMBOL_RE.fullmatch(symbol):
                 raise AuditRejection("REJECT_INVALID_SYMBOL", f"invalid stock symbol {symbol!r}", field_name="query", source=single)

@@ -267,8 +267,8 @@ SOURCE_GUIDANCE = {
     "openreview": "Public paper submissions on OpenReview. Search by keywords.",
     "github": "Historical repository files on GitHub. Pass 'owner/repo' and the file path separately.",
     "cninfo_announcements": "Company announcements filed with CNINFO. Use a task stock symbol followed by optional keywords. You may set start_date (YYYY-MM-DD).",
-    "akshare_news": "Stock news from AKShare. Use a task stock symbol followed by optional keywords.",
-    "akshare_reports": "Equity research reports from AKShare. Use a task stock symbol followed by optional keywords.",
+    "akshare_news": "Equity news. Example: search_news(source='akshare_news', query='分红') searches authorized local stocks. Add symbol='sh600000' for one stock.",
+    "akshare_reports": "Equity reports. Example: search_news(source='akshare_reports', symbol='sh600000', query='分红'). Omit query for recent reports, or omit symbol for local keyword search.",
     "alternative_news_cctv": "CCTV evening news transcripts. Use the broadcast date (YYYY-MM-DD) followed by optional keywords.",
 }
 
@@ -285,5 +285,8 @@ def research_guidance(sources, timezone="Asia/Shanghai"):
         lines.append("Use search_news(query, source=...) for announcements, reports and news.")
     if "github" in sources:
         lines.append("Use browse_code(repo, path) for historical repository files.")
+    if set(sources) & {"akshare_news", "akshare_reports"}:
+        lines.append("For equity news and reports, online lookup requires symbol. Without symbol, "
+                     "no_local_coverage means no local corpus for the source; corpus:ok with zero results means no match.")
     lines.extend(f"- {source}: {SOURCE_GUIDANCE[source]}" for source in sources)
     return "\n".join(lines)

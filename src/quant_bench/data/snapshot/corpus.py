@@ -11,6 +11,7 @@ import tempfile
 import zlib
 from datetime import date, datetime, time as dt_time
 from pathlib import Path
+from typing import NamedTuple
 from urllib.parse import quote, urlsplit
 
 from quant_bench.contracts import CandidateError, DataConflict, DataUnavailable
@@ -29,6 +30,14 @@ RESEARCH_SOURCES = {
     "code": ("github",),
     "web": ("duckduckgo",),
 }
+
+STOCK_NEWS_SOURCES = ("akshare_news", "akshare_reports")
+
+
+class StockNewsQuery(NamedTuple):
+    symbol: str | None
+    keywords: str
+
 
 CORPUS_DDL = """
 CREATE TABLE IF NOT EXISTS documents (
@@ -61,6 +70,13 @@ CREATE INDEX IF NOT EXISTS idx_docs_src_title_avail
     ON documents(source, title, available_at_us DESC);
 CREATE INDEX IF NOT EXISTS idx_docs_src_ver_avail
     ON documents(source, version, available_at_us DESC);
+
+CREATE TABLE IF NOT EXISTS document_symbols (
+    doc_id TEXT NOT NULL REFERENCES documents(doc_id) ON DELETE CASCADE,
+    symbol TEXT NOT NULL,
+    PRIMARY KEY (doc_id, symbol)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_document_symbols_stock ON document_symbols(symbol, doc_id);
 
 CREATE TABLE IF NOT EXISTS document_fulltext (
     doc_id          TEXT PRIMARY KEY REFERENCES documents(doc_id) ON DELETE CASCADE,
@@ -132,7 +148,15 @@ class CorpusWriter:
         self.conn.execute("PRAGMA journal_mode = MEMORY;")
         self.conn.execute("PRAGMA synchronous = OFF;")
         self.conn.execute("PRAGMA foreign_keys = ON;")
+        migrate_symbols = not self.conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='document_symbols'"
+        ).fetchone()
         self.conn.executescript(CORPUS_DDL)
+        if migrate_symbols:
+            self.conn.execute(
+                "INSERT INTO document_symbols SELECT doc_id, lower(symbol) FROM documents "
+                "WHERE source IN (?, ?) AND NULLIF(symbol, '') IS NOT NULL", STOCK_NEWS_SOURCES)
+            self.conn.execute("UPDATE documents SET symbol=NULL WHERE source IN (?, ?)", STOCK_NEWS_SOURCES)
         if "parser" not in {r[1] for r in self.conn.execute("PRAGMA table_info(documents)")}:
             self.conn.execute("ALTER TABLE documents ADD COLUMN parser TEXT")
         self.conn.commit()
@@ -163,27 +187,46 @@ class CorpusWriter:
                 r[1] for r in self.conn.execute("PRAGMA main.table_info(documents)")
                 if r[1] in previous and r[1] != "rowid"
             )
+            has_links = self.conn.execute(
+                "SELECT 1 FROM previous.sqlite_master WHERE name='document_symbols'"
+            ).fetchone()
+            links = ("SELECT doc_id, symbol FROM previous.document_symbols" if has_links else
+                     "SELECT doc_id, lower(symbol) AS symbol FROM previous.documents "
+                     "WHERE source IN ('akshare_news','akshare_reports') AND NULLIF(symbol,'') IS NOT NULL")
+            self.conn.execute(f"CREATE TEMP VIEW previous_links AS {links}")
             params = ", ".join("?" for _ in sources)
             where = f"source IN ({params})"
             values = list(sources)
             if bounds is not None:
                 where += " AND available_at_us BETWEEN ? AND ?"
                 values.extend(bounds)
+            link_filter = ""
             if symbols is not None:
                 self.conn.execute("CREATE TEMP TABLE IF NOT EXISTS scope(symbol TEXT PRIMARY KEY)")
                 self.conn.execute("DELETE FROM scope")
-                self.conn.executemany("INSERT INTO scope VALUES (?)", ((s.lower(),) for s in symbols))
-                where += " AND (NULLIF(symbol,'') IS NULL OR lower(symbol) IN (SELECT symbol FROM scope))"
+                self.conn.executemany("INSERT OR IGNORE INTO scope VALUES (?)", ((s.lower(),) for s in symbols))
+                link_filter = " WHERE l.symbol IN (SELECT symbol FROM scope)"
+                where += """ AND CASE WHEN source IN ('akshare_news','akshare_reports') THEN
+                    NOT EXISTS (SELECT 1 FROM previous_links l WHERE l.doc_id=d.doc_id) OR
+                    EXISTS (SELECT 1 FROM previous_links l JOIN scope USING(symbol) WHERE l.doc_id=d.doc_id)
+                    ELSE NULLIF(d.symbol,'') IS NULL OR lower(d.symbol) IN (SELECT symbol FROM scope) END"""
+            select_columns = [
+                "CASE WHEN source IN ('akshare_news','akshare_reports') THEN NULL ELSE symbol END"
+                if col == "symbol" else col for col in columns.split(", ")
+            ]
             with self.conn:
                 self.conn.execute(
-                    f"INSERT INTO main.documents ({columns}) SELECT {columns} FROM previous.documents "
-                    f"WHERE {where} ORDER BY rowid", values,
-                )
+                    f"INSERT INTO main.documents ({columns}) SELECT {', '.join(select_columns)} "
+                    f"FROM previous.documents d WHERE {where} ORDER BY rowid", values)
+                self.conn.execute(
+                    "INSERT OR IGNORE INTO main.document_symbols SELECT l.doc_id, l.symbol FROM previous_links l "
+                    "JOIN main.documents d ON d.doc_id=l.doc_id" + link_filter)
                 self.conn.execute(
                     "INSERT INTO main.document_fulltext SELECT f.* FROM previous.document_fulltext f "
                     "JOIN main.documents d ON d.doc_id = f.doc_id"
                 )
         finally:
+            self.conn.execute("DROP VIEW IF EXISTS temp.previous_links")
             self.conn.execute("DETACH DATABASE previous")
 
     def upsert_document(
@@ -244,7 +287,7 @@ class CorpusWriter:
             (
                 doc_id,
                 source,
-                symbol.lower() if symbol else None,
+                symbol.lower() if symbol and source not in STOCK_NEWS_SOURCES else None,
                 broadcast_date,
                 title_clean,
                 abstract_clean,
@@ -261,6 +304,8 @@ class CorpusWriter:
                 parser,
             ),
         )
+        if symbol and source in STOCK_NEWS_SOURCES:
+            self.conn.execute("INSERT OR IGNORE INTO document_symbols VALUES (?, ?)", (doc_id, symbol.lower()))
         if fulltext is not None:
             raw_bytes = fulltext.encode("utf-8")
             ft_sha = fulltext_sha256 or hashlib.sha256(raw_bytes).hexdigest()
@@ -313,6 +358,8 @@ class LocalResearchStore:
         uri = f"file:{quote(str(self.sqlite_path))}?mode=ro&immutable=1"
         self._conn = sqlite3.connect(uri, uri=True, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
+        self._has_links = bool(self._conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='document_symbols'").fetchone())
 
     def close(self) -> None:
         if self._conn is not None:
@@ -354,6 +401,35 @@ class LocalResearchStore:
         if row["truncated"]:
             doc["truncated"] = True
         return doc
+
+    def search_stock_news(self, source, query: StockNewsQuery, cutoff, universe=None, *, limit=50):
+        _, cutoff_us = self._effective_cutoff(cutoff)
+        conditions = ["d.source = ?", "d.available_at_us <= ?"]
+        args = [source, cutoff_us]
+        scope = [query.symbol] if query.symbol else universe
+        if scope is not None:
+            allowed = "SELECT value FROM json_each(?)"
+            conditions.append(
+                f"d.doc_id IN (SELECT doc_id FROM document_symbols WHERE symbol IN ({allowed}))"
+                if self._has_links else f"lower(d.symbol) IN ({allowed})")
+            args.append(json.dumps([s.lower() for s in scope]))
+        tables = "documents d"
+        order = "d.available_at_us DESC, d.doc_id"
+        if query.keywords:
+            expr = _build_fts_query(query.keywords)
+            if not expr:
+                return [], "ok"
+            tables += " JOIN documents_fts ON documents_fts.rowid=d.rowid"
+            conditions.append("documents_fts MATCH ?")
+            args.append(expr)
+            # Rank using this document only: corpus-wide IDF includes articles after the cutoff.
+            words = list(dict.fromkeys(query.keywords.lower().split()))[:24]
+            title_hits = " + ".join("(instr(lower(d.title), ?) > 0)" for _ in words)
+            order = f"({title_hits}) DESC, " + order
+            args.extend(words)
+        sql = f"SELECT d.* FROM {tables} WHERE {' AND '.join(conditions)} ORDER BY {order} LIMIT ?"
+        rows = self._conn.execute(sql, [*args, limit])
+        return [self._row_to_doc(row) for row in rows], "ok"
 
     def search_source(self, source: str, query, cutoff: datetime, *, limit: int = 50) -> tuple[list[dict], str]:
         eff_cutoff, cutoff_us = self._effective_cutoff(cutoff)
@@ -399,26 +475,9 @@ class LocalResearchStore:
                     docs.append(doc)
             return docs[:limit], "ok"
 
-        if source in {"akshare_news", "akshare_reports"}:
-            symbol, *keywords = query.split(maxsplit=1)
-            terms = keywords[0] if keywords else ""
-            rows = self._conn.execute(
-                """
-                SELECT * FROM documents
-                WHERE source = ? AND symbol = ? AND available_at_us <= ?
-                ORDER BY available_at_us DESC, url DESC
-                LIMIT ?
-                """,
-                (source, symbol.lower(), cutoff_us, max(limit, 200)),
-            ).fetchall()
-            if not rows:
-                return [], "no_coverage"
-            docs = []
-            for r in rows:
-                doc = self._row_to_doc(r)
-                if research_visible(doc["available_at"], eff_cutoff) and _matches_web_query(doc, terms):
-                    docs.append(doc)
-            return docs[:limit], "ok"
+        if source in STOCK_NEWS_SOURCES:
+            symbol, _, keywords = query.partition(" ")
+            return self.search_stock_news(source, StockNewsQuery(symbol, keywords), cutoff, limit=limit)
 
         if source == "github":
             match = GITHUB_QUERY.fullmatch(query)

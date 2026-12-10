@@ -12,7 +12,7 @@ from quant_bench.contracts import DataUnavailable
 from quant_bench.research.gateway.paper_ranking import dedup, rank
 from quant_bench.data.snapshot.financials import FinancialStatements
 from quant_bench.data.session import research_visible
-from quant_bench.data.snapshot.corpus import LocalResearchStore
+from quant_bench.data.snapshot.corpus import LocalResearchStore, STOCK_NEWS_SOURCES, StockNewsQuery
 from quant_bench.data.snapshot.store import LocalSnapshotStore
 from .adapters import SubprocessUpstreamAdapter, UpstreamAdapter
 from .auditor import IngressAuditor
@@ -158,12 +158,17 @@ class ResearchGateway:
         mode = self.config.cache_mode
 
         # Tier 0: Frozen local corpus (read-only SQLite FTS5, e.g., 14k arXiv v1 library)
+        stock_query = isinstance(query, StockNewsQuery)
+        local_only = stock_query and query.symbol is None
         corpus = self._corpus_for(source)
         if corpus is not None and source in corpus.available_sources():
-            raw_rows, status = corpus.search_source(source, query, cutoff)
+            if stock_query:
+                raw_rows, status = corpus.search_stock_news(source, query, cutoff, self.config.universe)
+            else:
+                raw_rows, status = corpus.search_source(source, query, cutoff)
             verified = self.verifier.verify_batch(raw_rows, expected_source=source, cutoff=cutoff)
             # A source hit stays local. Online runs may fill missing coverage from the same source.
-            if verified or (source == "arxiv" and not self.config.allow_arxiv_online_fallback) or (
+            if local_only or verified or (source == "arxiv" and not self.config.allow_arxiv_online_fallback) or (
                     mode == "offline_only" and source != "arxiv"):
                 self.audit.emit(
                     "audit_corpus_hit",
@@ -173,6 +178,12 @@ class ResearchGateway:
                     status=status,
                 )
                 return verified, f"corpus:{status}"
+
+        if local_only:
+            return [], "no_local_coverage"
+
+        # Only a validated single stock can reach the AKShare adapter or its cache.
+        upstream_query = " ".join(filter(None, query)) if stock_query else query
 
         # Tier 1: Persistent SQLite search cache
         if self.cache is not None and mode != "refresh":
@@ -200,7 +211,7 @@ class ResearchGateway:
         if timeout <= 0:
             return [], "timeout"
         started = time.monotonic()
-        raw_rows, status = self.adapter.fetch_search(source, query, cutoff, timeout)
+        raw_rows, status = self.adapter.fetch_search(source, upstream_query, cutoff, timeout)
         elapsed = round(time.monotonic() - started, 3)
 
         # Stage 4: Zero-trust egress PIT verification
@@ -270,6 +281,7 @@ class ResearchGateway:
         start_date: str | None = None,
         *,
         category: str | None = None,
+        symbol: str | None = None,
     ) -> dict:
         try:
             self.auditor.check_budget(self._calls_used, self._deadline_mono)
@@ -279,7 +291,7 @@ class ResearchGateway:
                 as_of=as_of,
                 offset=offset,
                 start_date=start_date,
-                category=category,
+                category=category, symbol=symbol,
             )
         except AuditRejection as rej:
             self.audit.emit(
@@ -304,7 +316,7 @@ class ResearchGateway:
                 groups[s], statuses[s] = self._fetch_verified_source(s, req.query, req.cutoff)
             else:
                 queries = {s: self.auditor.validate_search(query=query, source=s, as_of=as_of,
-                                                           category=category, start_date=start_date).query
+                                                           category=category, start_date=start_date, symbol=symbol).query
                            for s in req.sources}
                 with ThreadPoolExecutor(max_workers=len(req.sources)) as pool:
                     pending = {s: pool.submit(self._fetch_verified_source, s, q, req.cutoff)
@@ -336,6 +348,10 @@ class ResearchGateway:
         }
 
     def _merge_and_rank(self, groups: dict[str, list[dict]], sources: tuple[str, ...], raw_query: str) -> list[dict]:
+        if all(s in STOCK_NEWS_SOURCES for s in sources) and raw_query:
+            # For a multi-source topic search, preserve each source's relevance order.
+            from itertools import zip_longest
+            return [doc for batch in zip_longest(*(groups[s] for s in sources)) for doc in batch if doc]
         if all(source in NEWS_SOURCES or source in CODE_SOURCES for source in sources):
             items = [item for source in sources for item in groups[source]]
             return sorted(
@@ -361,13 +377,14 @@ class ResearchGateway:
 
     def search_news(
         self,
-        query: str,
+        query: str = "",
         source: str = "cninfo_announcements",
         as_of: str | None = None,
         start_date: str | None = None,
         offset: int = 0,
+        symbol: str | None = None,
     ) -> dict:
-        return self.search(query=query, source=source, as_of=as_of, start_date=start_date, offset=offset, category="news")
+        return self.search(query=query, source=source, as_of=as_of, start_date=start_date, offset=offset, category="news", symbol=symbol)
 
     def browse_code(self, repo: str, path: str = "", as_of: str | None = None) -> dict:
         try:
