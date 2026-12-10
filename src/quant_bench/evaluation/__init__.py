@@ -20,6 +20,9 @@ def score_submission(task, session, root, image, stage, *, component="full", out
     if task.kind == "diagnosis":
         from .diagnosis.audit import score_audit
         return score_audit(task, session, root, image, stage, deadline)
+    if task.diagnosis == "momentum":
+        from .diagnosis.momentum import score_momentum
+        return score_momentum(task, session, root, image, stage, deadline, output)
     if task.kind == "strategy_improvement":
         from .diagnosis.fraction import score_fraction
         return score_fraction(task, session, root, image, stage, deadline, output)

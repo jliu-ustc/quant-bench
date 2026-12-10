@@ -10,6 +10,47 @@ from test_benchmark import sample
 
 
 class SnapshotCorpusTests(unittest.TestCase):
+    def test_stock_links_survive_copy_cutoff_and_legacy_migration(self):
+        from contextlib import closing
+        from datetime import date, datetime, timezone
+        import sqlite3
+        from quant_bench.data.snapshot.corpus import StockNewsQuery
+        from quant_bench.data.snapshot.verify import _truncate_sqlite_corpus
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base, view, scoped, legacy = [Path(tmp) / name for name in ("base", "view", "scoped", "legacy")]
+            a, b = "sh600000", "sz000001"
+            source = "akshare_reports"
+            kwargs = dict(source=source, title="分红", abstract="报告", version="v1",
+                          url="https://example.org/report", available_at="2024-01-01T10:00:00+08:00")
+            with CorpusWriter(base) as writer:
+                for stock in (a, b):
+                    writer.upsert_document(symbol=stock, **kwargs)
+                writer.finalize()
+            _truncate_sqlite_corpus(base, view, date(2024, 2, 1))
+            with CorpusWriter(scoped) as writer:
+                writer.copy_sources(view, (source,), symbols=[a])
+                writer.finalize()
+            cutoff = datetime(2024, 3, 1, tzinfo=timezone.utc)
+            def counts(path):
+                with closing(LocalResearchStore(path)) as store:
+                    return [len(store.search_stock_news(source, StockNewsQuery(stock, "分红"), cutoff)[0])
+                            for stock in (None, a, b)]
+            self.assertEqual(counts(view), [1, 1, 1])
+            self.assertEqual(counts(scoped), [1, 1, 0])
+
+            # Reproduce a previous release with one stock in documents.symbol.
+            legacy.write_bytes(base.read_bytes())
+            with closing(sqlite3.connect(legacy)) as db:
+                db.execute("DROP TABLE document_symbols")
+                db.execute("UPDATE documents SET symbol=?", (a,))
+                db.commit()
+            self.assertEqual(counts(legacy), [1, 1, 0])
+            with CorpusWriter(legacy) as writer:
+                writer.upsert_document(symbol=b, **kwargs)
+                writer.finalize()
+            self.assertEqual(counts(legacy), [1, 1, 1])
+
     def test_typed_enrichment_reopens_same_database(self):
         from contextlib import closing
         from datetime import datetime, timezone

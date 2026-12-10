@@ -1,10 +1,12 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
 
+from quant_bench.authoring import calibrate_risk
 from quant_bench.contracts import Task
 from quant_bench.evaluation.portfolio.backtest import match_open, share_caps
 from quant_bench.evaluation.portfolio.backtest import score
@@ -19,6 +21,36 @@ class AllocationExecutionTests(unittest.TestCase):
         index = pd.MultiIndex.from_product([["A"], self.dates], names=["symbol", "date"])
         self.panel = pd.DataFrame(dict(open=100., close=100., raw_open=10., volume=419.,
                                        in_universe=True, suspended=False), index=index)
+
+    def test_calibration_uses_quarter_history_and_task_cadence(self):
+        dates = pd.bdate_range("2024-12-02", "2025-06-30")
+        index = pd.MultiIndex.from_product([["A"], dates], names=["symbol", "date"])
+        panel = self.panel.iloc[:0].reindex(index).assign(
+            open=100., close=100., raw_open=10., volume=400., in_universe=True, suspended=False)
+        periods = pd.period_range("2025Q1", "2025Q2", freq="Q")
+        history = calibrate_risk.RiskHistory(panel)
+        for _, bars, bounds in calibrate_risk.quarter_panels(panel, periods, self.rules.volume_lookback):
+            sessions = dates[(dates >= str(bounds[0])) & (dates <= str(bounds[1]))]
+            self.assertEqual(len(bars) - len(sessions), 20)
+            self.assertEqual(bars.index.get_level_values("date").max(), sessions[-1])
+            bars = bars.copy()
+            bars.loc[("A", sessions[0]), "volume"] = 8400.
+            cap = share_caps(bars, sessions[:2], ["A"], self.rules)
+            self.assertEqual(cap[1, 0], 20)  # (19 * 400 + 8400) / 20 * 2.5%
+
+            for cadence in (1, 5):
+                task = self.task.model_copy(update={"rebalance_sessions": cadence})
+                calls = []
+
+                def allocate(method, day, history, state, constraints, signals):
+                    calls.append((day, state["cash"], state["weights"]["A"]))
+                    return {"A": .05}
+
+                with patch.object(calibrate_risk, "allocate", side_effect=allocate):
+                    _, observed = calibrate_risk.native(task, history, bars, bounds, None, "equal", None)
+                self.assertEqual([row[0] for row in calls], list(sessions[:-2:cadence]))
+                self.assertEqual(calls[0][1:], (self.rules.initial_cash, 0.))
+                self.assertEqual([row[0] for row in observed], list(sessions[1:]))
 
     def test_capacity_excludes_execution_day_and_old_volume(self):
         dates, panel = self.dates, self.panel

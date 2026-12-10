@@ -118,6 +118,15 @@ class WalkForwardTests(unittest.TestCase):
                       for r in archived]
             self.assertAlmostEqual(aggregate(mining)[0]["score"], 0.2)
 
+    def test_incremental_scores_require_one_evaluator_version(self):
+        for key in ("incremental_ic", "robust_incremental_ic"):
+            rows = [dict(task_id=f"factor_wf{i}", evaluator="rank-mining-v3", status="scored",
+                         primary_metric=key, wfo_penalty=.5, metrics={key: 0., "scenes": [
+                             dict(group=g, incremental_ic=0.) for g in ("a", "b")]}) for i in (1, 2, 3)]
+            self.assertEqual(aggregate(rows)[0]["score"], 0.)
+            rows[0]["evaluator"] = "rank-mining-v2"
+            self.assertIsNone(aggregate(rows)[0]["score"])
+
     def test_six_groups_one_penalty(self):
         key = "robust_incremental_ic"
         rows = [dict(task_id=f"hard_wf{i}", status="scored", primary_metric=key, wfo_penalty=.5,

@@ -54,6 +54,67 @@ class TestResearchGateway(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_stock_news_search_over_mcp_stdio(self):
+        import sys
+        from mcp import ClientSession, StdioServerParameters
+        from mcp.client.stdio import stdio_client
+
+        path = self.tmp_path / "news.sqlite"
+        a, b, c = "sh600000", "sz000001", "sh600036"
+        def add(writer, stock, title, date, source="akshare_news"):
+            writer.upsert_document(source=source, symbol=stock, title=title, abstract="document",
+                                   url="https://example.org/" + title, version=title, available_at=date)
+
+        with CorpusWriter(path) as writer:
+            for stock in (a, b):
+                add(writer, stock, "分红", "2024-01-01T10:00:00+08:00")
+            add(writer, c, "分红不在池", "2024-02-01T10:00:00+08:00")
+            add(writer, a, "分红未来", "2024-08-01T10:00:00+08:00")
+            add(writer, b, "公司分红报告", "2024-01-02T10:00:00+08:00", "akshare_reports")
+            for n in range(205):
+                add(writer, a, f"其他{n}", "2024-03-01T10:00:00+08:00")
+            writer.finalize()
+
+        async def check():
+            params = StdioServerParameters(command=sys.executable,
+                env={"PYTHONPATH":str(Path(__file__).resolve().parents[1] / "src")}, args=[
+                "-m", "quant_bench.research.gateway.mcp_server", "--cutoff", "2024-06-30",
+                "--sources", "akshare_news,akshare_reports", "--disable-market",
+                "--cache-mode", "offline_only", "--universe", f"{a},{b}", "--corpus", str(path)])
+            async with stdio_client(params) as streams, ClientSession(*streams) as client:
+                initialized = await client.initialize()
+                self.assertIn("search_news", initialized.instructions)
+                tool = next(t for t in (await client.list_tools()).tools if t.name == "search_news")
+                self.assertIn("symbol", tool.model_dump(by_alias=True)["inputSchema"]["properties"])
+
+                async def query(source="akshare_news", **args):
+                    result = await client.call_tool("search_news", dict(source=source, **args))
+                    self.assertFalse(result.is_error, result.content)
+                    return json.loads(result.content[0].text)
+
+                for args in ({"query":"分红"}, {"query":"分红","symbol":a}, {"query":"分红","symbol":b},
+                             {"query":a + " 分红"}):
+                    page = await query(**args)
+                    self.assertEqual([r["title"] for r in page["results"]], ["分红"])
+                self.assertFalse((await query(query="分红", as_of="2024-01-01"))["results"])
+                self.assertEqual((await query(query="无匹配"))["sources"]["akshare_news"], "corpus:ok")
+                reports = await query("akshare_reports", symbol=b)
+                self.assertEqual([r["title"] for r in reports["results"]], ["公司分红报告"])
+                denied = await client.call_tool("search_news", {"source":"akshare_news","symbol":c})
+                self.assertTrue(denied.is_error)
+        asyncio.run(check())
+
+    def test_online_stock_lookup_needs_symbol(self):
+        src = "akshare_reports"
+        adapter = FakeUpstreamAdapter()
+        config = self._make_config(allowed_sources=(src,), universe={"sh600000"})
+        with ResearchGateway(config, adapter=adapter) as gateway:
+            empty = gateway.search_news(query="分红", source=src)
+            self.assertEqual(empty["sources"][src], "no_local_coverage")
+            self.assertEqual(adapter.search_calls, [])
+            gateway.search_news(query="分红", symbol="sh600000", source=src)
+            self.assertEqual([(s, q) for s, q, _ in adapter.search_calls], [(src, "sh600000 分红")])
+
     def _make_config(self, **overrides):
         defaults = dict(
             cutoff_date="2024-06-30",

@@ -58,6 +58,46 @@ class AllocationTests(unittest.TestCase):
         self.assertEqual(old.primary_metric,"sr")
         self.assertNotIn("allocation_rules",old.public_config())
 
+    def test_fixed_lists_shared_across_horizons_and_windows(self):
+        from quant_bench.grading import evaluator_digest
+        from quant_bench.research.protocol import daily_contract
+        for market in ("cn", "us"):
+            tasks = [Task.load(f"tasks/portfolio/portfolio_{market}_{h}d_easy/task.yaml") for h in (1, 5)]
+            names = tasks[0].universe
+            self.assertEqual(len(set(names)), 25)
+            for task in tasks:
+                self.assertTrue(task.fixed_holdings)
+                self.assertIn(", ".join(names), daily_contract(task))
+                for fold in expand(task):
+                    self.assertEqual(fold.universe, names)
+            task = tasks[0]
+            for invalid in (names[:-1], names[:-1] + names[:1], "sp500"):
+                with self.assertRaises(ValueError):
+                    Task.model_validate(task.model_dump() | {"universe": invalid})
+            other = "sh688999" if market == "cn" else "NEW"
+            changed = Task.model_validate(task.model_dump() | {"universe": names[:-1] + [other]})
+            self.assertNotEqual(evaluator_digest(changed), evaluator_digest(task))
+
+    def test_fixed_list_reads_bars_by_code_including_halted_day(self):
+        from unittest.mock import Mock
+        from quant_bench.evaluation.portfolio import FixedHoldingsSession
+        from quant_bench.evaluation.portfolio.allocation import allocation_inputs
+        task = Task.load("tasks/portfolio/portfolio_us_1d_easy/task.yaml")
+        dates = pd.bdate_range(task.train[0], periods=4)
+        row_index = pd.MultiIndex.from_product([task.universe, dates], names=["symbol", "date"])
+        bars = pd.DataFrame({"close": 100.}, index=row_index)
+        bars.loc[(task.universe[0], dates[1]), "close"] = np.nan
+        store = Mock()
+        store.calendar.return_value = dates
+        store.load_market_panels.return_value = (bars, None)
+        session = FixedHoldingsSession(task, None, lambda *args, **kw: None, snapshot_store=store)
+        required, signals = allocation_inputs(task, session.partition("train"))
+        store.membership_panel.assert_not_called()
+        self.assertEqual(store.load_market_panels.call_args.args[0], task.universe)
+        self.assertEqual(set(required), set(task.universe))
+        self.assertTrue(required.all().all())
+        self.assertIsNone(signals)
+
     def test_shrinkage_agrees_with_dense_matrix_and_preserves_stock_sleeve(self):
         rng = np.random.default_rng(31)
         m = rng.normal(0,.01,60)
@@ -145,7 +185,9 @@ class AllocationTests(unittest.TestCase):
         from quant_bench.contracts import CandidateError
         bars, dates = market()
         task = Task.load("tasks/portfolio/portfolio_us_5d_easy/task.yaml")
-        task.holding_list.count = 2
+        # Frozen symbol_order packages still use the original daily constituent rule.
+        task = Task.model_validate(task.model_dump() | {
+            "universe": "sp500", "holding_list": {"method": "symbol_order", "count": 2, "minimum_weight": .01}})
         bars.loc[("A", dates[40]), "in_universe"] = False
         required, ranks = allocation_inputs(task, bars)
         self.assertIsNone(ranks)

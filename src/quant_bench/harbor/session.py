@@ -60,6 +60,7 @@ def session(pipe):
     task_path, directory = map(Path, sys.argv[1:3])
     harness, model = sys.argv[3:]
     config = Path(os.getenv("QUANT_BENCH_CONFIG") or Path("run.yaml")).resolve()
+    config_dir = Path(os.environ.pop("QB_HARBOR_CONFIG_DIR", config.parent))
     command = json.loads(sys.stdin.readline())
     task, snapshot, group = inputs(directory.parent)
     args = Namespace(config=config, agent=harness, target=harness, task=task_path, task_definition=task, frozen_research=group["research"],
@@ -70,9 +71,9 @@ def session(pipe):
         args.adapter = "external"
         args.external_command = command
         cfg = yaml.safe_load(config.read_text()) if config.exists() else {}
-        configure_data(args, cfg, config.parent)
+        configure_data(args, cfg, config_dir)
     else:
-        configure(args, ADAPTERS, harbor=True)
+        configure(args, ADAPTERS, harbor=True, directory=config_dir)
     args.task_definition = task
     args.snapshot = Path(snapshot["path"])
     adapter = args.adapter

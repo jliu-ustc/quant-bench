@@ -16,7 +16,7 @@ from quant_bench.evaluation.diagnosis.levels import HARD as audit_hard, MEDIUM a
 from quant_bench.evaluation.diagnosis.audit import rates
 from quant_bench.evaluation.diagnosis.audit import rules_digest
 from quant_bench.harbor import ROOT
-from quant_bench.harbor.summary import audit_levels, summarize
+from quant_bench.harbor.summary import audit_levels, print_job_scores, refresh, summarize
 from quant_bench.research.protocol import instructions
 
 
@@ -137,6 +137,55 @@ class AuditLevels(unittest.TestCase):
         self.assertEqual(stats["defect_score"], 12.5)
         self.assertEqual(stats["components"]["verdict_correct"], .5)
         self.assertIsNone(audit_levels(rows[:1])["hard"]["macro_score"])
+
+    def test_harbor_audit_reports_by_model_harness_and_budget(self):
+        from io import StringIO
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            groups = {"main": {"budget": {}}, "extra": {"budget": {}},
+                      "custom": {"budget": {"max_trials": 10}}}
+            (root / "experiment.json").write_text(json.dumps({"groups": groups}))
+            def record(group, model, harness, truth, correct):
+                trial = root / group / f"{model}-{harness}-{truth}"
+                (trial / "verifier").mkdir(parents=True)
+                (trial / "config.json").write_text(json.dumps({
+                    "agent": {"model_name": model, "kwargs": {"profile": harness}}}))
+                wrong = "logic" if truth == "clean" else "clean"
+                metrics = audit.results(truth, truth if correct else wrong, correct, int(correct), int(correct))
+                (trial / "verifier/result.json").write_text(json.dumps(dict(
+                    task_id=truth, status="scored", difficulty="easy", primary_metric="audit_score",
+                    metrics=metrics, research_budget={"max_trials": 10 if group == "custom" else 5})))
+            for model, correct in (("A", True), ("B", False)):
+                for truth in ("logic", "leakage", "clean"):
+                    record("main", model, "pi", truth, correct)
+            record("extra", "A", "pi", "logic", False)
+            record("extra", "A", "external", "clean", False)
+            record("custom", "A", "pi", "clean", False)
+
+            refresh(root)
+            report = json.loads((root / "summary.json").read_text())
+            job = report["groups"]["main"]
+            self.assertNotIn("audit", job)
+            pairs = {r["model"]: r for r in job["audit_by_method"]}
+            for model, score, false_positives in (("A", 100, 0), ("B", 0, 1)):
+                r = pairs[model]
+                self.assertEqual((r["macro_score"], r["false_positive_rate"]), (score, false_positives))
+                self.assertEqual((r["scored"], r["started"]), (3, 3))
+                self.assertEqual(r["levels"]["easy"]["macro_score"], score)
+            totals = {(r["model"], r["harness"], r["research_budget"]["max_trials"]): r
+                      for r in report["audit_by_method"]}
+            self.assertEqual(len(totals), 4)
+            pooled = totals["A", "pi", 5]
+            self.assertEqual(pooled["class_means"], {"logic": 50, "leakage": 100, "clean": 100})
+            self.assertAlmostEqual(pooled["macro_score"], 250 / 3)
+            self.assertEqual(totals["A", "pi", 10]["false_positive_rate"], 1)
+            self.assertIsNone(totals["A", "pi", 10]["macro_score"])
+            text = StringIO()
+            print_job_scores(root / "main", text)
+            lines = [line for line in text.getvalue().splitlines() if line.startswith("盲诊 ·")]
+            self.assertEqual(len(lines), 2)
+            self.assertIn("宏平均 100", next(line for line in lines if "· A ·" in line))
+            self.assertIn("正常题误报率 1", next(line for line in lines if "· B ·" in line))
 
     def test_summary_reads_frozen_rule_not_identifier(self):
         t = self.select("medium", "cn")

@@ -93,6 +93,8 @@ def aggregate(rows, *, repeats=1):
         same_data = len({r.get("snapshot_sha256") for _, r in items}) == 1
         rules = {r.get("rules_sha256") for _, r in items}
         same_rules = key != "portfolio_utility" or len(rules) == 1
+        if key in ("incremental_ic", "robust_incremental_ic"):
+            same_rules = len({r.get("evaluator") for _, r in items}) == 1
         if key == "rank_ic" and any(_versioned_forecast(r) for _, r in items):
             same_rules = len(rules) == 1 and all(isinstance(digest, str) and digest.strip() for digest in rules)
         score = fmean(values) if same_data and same_rules and None not in values else None

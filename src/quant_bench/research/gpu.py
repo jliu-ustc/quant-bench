@@ -193,9 +193,9 @@ def eligible(task):
 def configure(raw, directory):
     if not raw:
         return None
-    if not isinstance(raw, dict) or type(raw.get("enabled")) is not bool:
+    if not isinstance(raw, dict) or type(raw.get("enabled", True)) is not bool:
         raise ValueError("gpu.enabled must be a boolean")
-    if not raw["enabled"]:
+    if not raw.get("enabled", True):
         return None
     unknown = set(raw) - DEFAULTS.keys() - {"enabled", "backend", "backends"}
     if unknown:

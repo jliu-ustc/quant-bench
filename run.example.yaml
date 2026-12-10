@@ -1,7 +1,7 @@
 # Paths are relative to this file. Set QUANT_BENCH_PI_MODEL to a configured provider/model.
 snapshots:
   cn: ./data/cn-wf1
-research_online: false  # Set true for a separate online experiment.
+research_online: true  # Set false to use only the local research databases.
 # Optional local research databases. Uncomment the paths available on this installation.
 # Each task selects its sources with research_sources in task.yaml.
 # research:
@@ -22,9 +22,9 @@ matrix:
     windows: [1]
     methods: [pi]
 
-# Optional training scheduler settings. Replace the site-specific placeholders before enabling GPU.
+# Configure the site-specific scheduler below, or set enabled: false for CPU-only runs.
 gpu:
-  enabled: false
+  enabled: true
   backend: h_cluster
   gpu_count: 1
   max_jobs: 5

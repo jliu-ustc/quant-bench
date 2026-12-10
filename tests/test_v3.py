@@ -61,7 +61,7 @@ class DailyContracts(unittest.TestCase):
     def test_published_matrix_and_defaults(self):
         from quant_bench.harbor.matrix import public_package
         paths = sorted((ROOT / "tasks").glob("*/*/task.yaml"))
-        self.assertEqual(len(paths), 67)
+        self.assertEqual(len(paths), 70)
         with tempfile.TemporaryDirectory() as tmp:
             for path in paths:
                 task = Task.load(path)
@@ -192,6 +192,19 @@ class ContainerTests(unittest.TestCase):
             result = run.dispatch("trial",{"stage":stage,"bundle_dir":"submission"},stage)
             self.assertEqual(result["status"], "ok",result)
             self.assertEqual(result["remaining"], 3-n)
+            detail_path = result["details_path"]
+            self.assertEqual(detail_path, f"/reports/trials/{n+1}.json")
+            details = json.loads((run.report.path / detail_path.lstrip("/")).read_text())
+            summary = result["metrics"]
+            self.assertNotIn("factors", summary)
+            self.assertNotIn("correlations", summary)
+            if stage != "portfolio":
+                self.assertEqual(summary["factor_count"], len(details["factors"]))
+                self.assertEqual(summary["factor_pair_count"], len(details["correlations"]))
+            if stage in ("prediction", "full"):
+                self.assertEqual(summary["model"]["rank_ic"], details["model"]["rank_ic"])
+            if stage in ("portfolio", "full"):
+                self.assertEqual(summary["sr"], details["sr"])
         with self.assertRaises(CandidateError):
             run.dispatch("trial", {"bundle_dir":"submission"},"extra")
         with self.assertRaises(CandidateError):

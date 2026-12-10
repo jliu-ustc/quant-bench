@@ -5,7 +5,33 @@ kind: portfolio
 difficulty: easy
 market: cn
 objective: Choose target weights to maximize net mean-variance utility.
-universe: csi300+csi500
+# csi300+csi500 members on 2022-12-30, top 25 by mean raw_close * volume over December 2022.
+universe:
+- sh600036
+- sh600050
+- sh600056
+- sh600196
+- sh600438
+- sh600519
+- sh601012
+- sh601318
+- sh601888
+- sh601899
+- sh603000
+- sz000002
+- sz000568
+- sz000625
+- sz000858
+- sz002241
+- sz002371
+- sz002460
+- sz002466
+- sz002594
+- sz002603
+- sz002709
+- sz300059
+- sz300274
+- sz300750
 train:
 - 2023-01-01
 - 2024-12-31
@@ -30,7 +56,7 @@ research_sources:
 - financial_statements
 rebalance_sessions: 1
 holding_list:
-  method: symbol_order
+  method: fixed
   count: 25
   minimum_weight: 0.01
 allocation_rules:

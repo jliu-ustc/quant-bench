@@ -141,9 +141,9 @@ def configure_research(args, cfg, directory):
                     args.research_corpus[kind] = path
         elif corpus := setting(cfg, "research_corpus"):
             args.research_corpus = config_path(directory, corpus)
-    if type(cfg.get("research_online", False)) is not bool:
+    if type(cfg.get("research_online", True)) is not bool:
         raise ConfigError("research_online 必须是布尔值")
-    args.research_online = getattr(args, "research_online", False) or cfg.get("research_online", False)
+    args.research_online = getattr(args, "research_online", False) or cfg.get("research_online", True)
     if not getattr(args, "research_cache", None) and (cache := setting(cfg, "research_cache")):
         args.research_cache = config_path(directory, cache)
 
@@ -267,10 +267,10 @@ def read_config(path):
                                      "runtime", "harnesses", "gpu"))
 
 
-def configure(args, harness_names, *, harbor=False):
+def configure(args, harness_names, *, harbor=False, directory=None):
     path = args.config.expanduser().absolute()
     cfg = read_config(path)
-    directory = path.parent
+    directory = path.parent if directory is None else directory
     mode = cfg.get("backtest", "walk_forward")
     if mode not in ("walk_forward", "fixed"):
         raise ConfigError("backtest 必须为 walk_forward 或 fixed")

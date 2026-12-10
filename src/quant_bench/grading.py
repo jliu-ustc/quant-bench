@@ -13,7 +13,7 @@ from .data.snapshot import LocalSnapshotStore
 from .evaluation import end_to_end, prediction as forecast
 from .evaluation.diagnosis import audit as diagnosis
 from .evaluation.factor import mining
-from .evaluation.portfolio import allocation
+from .evaluation.portfolio import FixedHoldingsSession, allocation
 from .harbor import load_json, store_json
 from .research.runtime import bundle_digest
 
@@ -55,9 +55,17 @@ class FrozenPredictionSession(Session):
 
 
 def evaluator_digest(task):
+    if task.diagnosis == "momentum":
+        from .evaluation.diagnosis.momentum import rules_digest
+        return rules_digest(task)
     module = {"factor": mining, "diagnosis": diagnosis, "strategy_improvement": diagnosis, "end_to_end": end_to_end,
               "prediction": forecast, "portfolio": allocation}[task.kind]
-    return module.rules_digest(task)
+    digest = module.rules_digest(task)
+    if task.fixed_holdings:
+        from .report import fingerprint
+        source = Path(allocation.__file__).with_name("__init__.py").read_text()
+        return fingerprint({"allocation": digest, "universe": task.universe, "session": source})
+    return digest
 
 
 def score(task, session, submission, image, output):
@@ -66,6 +74,23 @@ def score(task, session, submission, image, output):
         return mining.score(task, session, answer["source"], "test")
     from .evaluation import score_submission
     return score_submission(task, session, submission, image, "test", output=output)
+
+
+def archive_windows(scratch, output, count):
+    """Publish all quarterly ledgers together; the official result selects the version."""
+    staged = scratch / "windows"
+    staged.mkdir()
+    for i in range(1, count + 1):
+        window = scratch / f"window-{i}"
+        for name in ("nav.parquet", "trades.parquet"):
+            if not (window / name).is_file():
+                raise OSError(f"missing quarterly artifact: {window.name}/{name}")
+        window.rename(staged / window.name)
+    archive = output / "windows" / bundle_digest(staged)
+    archive.parent.mkdir(exist_ok=True)
+    if not archive.exists():
+        staged.rename(archive)
+    return archive.relative_to(output).as_posix()
 
 
 def grade_trial(trial, *, refresh_summary=True):
@@ -130,9 +155,12 @@ def _grade(trial, output):
                 receipt = result["execution"]
                 if receipt["submission_sha256"] != result["sha256"]:
                     raise DataConflict("submitted answer changed")
-                session = FrozenPredictionSession(task, None, lambda *args, **kwargs: None, snapshot_store=store)
+                session_type = FixedHoldingsSession if task.fixed_holdings else FrozenPredictionSession
+                session = session_type(task, None, lambda *args, **kwargs: None, snapshot_store=store)
                 with tempfile.TemporaryDirectory(dir=output) as tmp:
                     metrics = score(task, session, answer, receipt.get("image"), Path(tmp))
+                    if task.kind == "strategy_improvement":
+                        result["window_artifacts"] = archive_windows(Path(tmp), output, len(task.diagnosis_rules.windows))
                     for file in Path(tmp).iterdir():
                         if file.is_file():
                             file.replace(output / file.name)

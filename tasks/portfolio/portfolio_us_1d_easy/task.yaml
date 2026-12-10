@@ -5,7 +5,33 @@ kind: portfolio
 difficulty: easy
 market: us
 objective: Choose target weights to maximize net mean-variance utility.
-universe: sp500
+# sp500 members on 2022-12-30, top 25 by mean raw_close * volume over December 2022.
+universe:
+- AAPL
+- AMD
+- AMZN
+- AVGO
+- BA
+- BAC
+- BRK.B
+- COST
+- CRM
+- CVX
+- DIS
+- GOOG
+- GOOGL
+- HD
+- JPM
+- META
+- MRNA
+- MSFT
+- NFLX
+- NVDA
+- PYPL
+- TSLA
+- UNH
+- V
+- XOM
 train:
 - 2023-01-01
 - 2024-12-31
@@ -30,7 +56,7 @@ research_sources:
 - financial_statements
 rebalance_sessions: 1
 holding_list:
-  method: symbol_order
+  method: fixed
   count: 25
   minimum_weight: 0.01
 allocation_rules:

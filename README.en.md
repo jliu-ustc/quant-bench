@@ -1,8 +1,8 @@
 # QuantBench
 
-QuantBench evaluates financial research agents on 67 tasks covering factor mining, strategy diagnosis, return prediction, portfolio construction and end-to-end research. Harbor schedules each attempt. Agents use MCP tools to inspect permitted data, test candidates and submit an answer. A deterministic verifier scores the submission on held-out data.
+QuantBench evaluates financial research agents on 70 tasks covering factor mining, strategy diagnosis, return prediction, portfolio construction, end-to-end research and strategy improvement. Harbor schedules each attempt. Agents use MCP tools to inspect permitted data, test candidates and submit an answer. A deterministic verifier scores the submission on held-out data.
 
-Published tasks declare `kind` and `difficulty` at the top level. Use `diagnosis` for bug diagnosis and `strategy_improvement` for improving a working strategy. The medium improvement task scores the median increase in net Sharpe across independent windows with identical execution rules. Standalone portfolio tasks supply a required list at easy difficulty, ranks at medium difficulty and the current universe at hard difficulty. Rebalancing intervals count trading sessions. NAV is marked daily.
+Published tasks declare `kind` and `difficulty` at the top level. Use `diagnosis` for bug diagnosis and `strategy_improvement` for improving a working strategy. Three US momentum tasks supply a working strategy and training logs. Agents may change signals, selection, sizing and execution. Strategies must pass a directional momentum test before receiving their median net Sharpe improvement across three independent quarters. A separate task accepts a scalar rebalancing fraction. Standalone portfolio tasks supply a required list at easy difficulty, ranks at medium difficulty and the current universe at hard difficulty. Rebalancing intervals count trading sessions. NAV is marked daily.
 
 ## Run the first window with Pi
 
@@ -24,9 +24,9 @@ Set `provider/model` to the actual model. Collection fetches index membership, t
 
 ## Matrices and grading retries
 
-For every task type, the task YAML selects its research sources. For example, `research_sources: [arxiv, akshare_news]` enables papers and stock news. An omitted or empty list disables research materials. Use the databases bundled with the snapshot or configure external database paths under `research` in the run configuration. All 67 official tasks authorize papers, news, announcements, analyst reports, historical code and financial statements. The financial statement tool requires a bundled database or an explicit `research.financials` path.
+For every task type, the task YAML selects its research sources. For example, `research_sources: [arxiv, akshare_news]` enables papers and stock news. An omitted or empty list disables research materials. Use the databases bundled with the snapshot or configure external database paths under `research` in the run configuration. All 70 tasks authorize papers, news, announcements, analyst reports, historical code and financial statements. The financial statement tool requires a bundled database or an explicit `research.financials` path.
 
-Use versioned offline databases for official rankings. For a separate online experiment, set the top-level `research_online: true` in a second run configuration. All methods share the experiment’s retrieval mode, databases and task-specific research deadlines. Experiment records, scores and summaries identify the retrieval mode so offline and online scores can be compared separately.
+New experiments enable online retrieval by default. Set `research_online: false` to search only local databases. With a GPU backend configured, factor mining, return prediction, portfolio optimization, strategy improvement and end-to-end research offer GPU jobs by default. Blind diagnosis uses CPU. Set `gpu.enabled: false` for CPU-only runs. All methods share the experiment’s retrieval mode, databases and task-specific research deadlines. Experiment records, scores and summaries identify the retrieval mode so offline and online scores can be compared separately.
 
 Each quarter averages its configured attempts before the three quarters are combined with equal weight. All attempts must have a valid score. Hard factor tasks average attempts within each quarter and group before applying the cross-scenario penalty.
 

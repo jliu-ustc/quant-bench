@@ -33,7 +33,6 @@ max_python_calls: 30
 timeout_seconds: 8000
 python_call_timeout_seconds: 300
 mining_rules:
-  min_residual_variance_ratio: 0.05
   windows:
   - - 2025-07-01
     - 2025-09-30
