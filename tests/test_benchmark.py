@@ -139,6 +139,17 @@ class BenchmarkTests(unittest.TestCase):
                 self.assertTrue(path.is_dir())
                 self.assertFalse((path / "task.json").exists())
 
+    def test_long_factor_expression_trial_and_direct_submission(self):
+        term = "($close + 0 * $volume)"
+        source = "+".join([term] * 24)
+        self.assertGreater(len(source), 512)
+        with tempfile.TemporaryDirectory() as root:
+            run = Run(sample("factor"), TestSkill(), root)
+            trial = run.dispatch("trial", {"source": source}, "trial")
+            self.assertIn("candidate", trial)
+            run.dispatch("submit_final", {"source": source}, "direct")
+            self.assertEqual(run.finish("completed")["status"], "submitted")
+
     def test_budget_freeze_and_retry(self):
         with tempfile.TemporaryDirectory() as root:
             run = Run(sample("factor"), TestSkill(), root)

@@ -11,7 +11,7 @@ Use get_trading_calendar(start, end) for trading days. When available, get_symbo
 Pass result_id to summarize_market_bars, aggregate_result or compute_result to work with the full result across pages. Custom computations receive only the requested fields and date."""
 
 
-_FACTOR = f"""Submit one Qlib expression of at most 512 characters. It assigns each stock a factor score after the market closes on the signal date. For a decision after the close on trading day T, the target is open(T+2) / open(T+1) - 1, using the next two trading days. Both opens must be valid and in the same evaluation period as T. The final two trading days of each period have no label.
+_FACTOR = f"""Submit one Qlib expression. It assigns each stock a factor score after the market closes on the signal date. For a decision after the close on trading day T, the target is open(T+2) / open(T+1) - 1, using the next two trading days. Both opens must be valid and in the same evaluation period as T. The final two trading days of each period have no label.
 Available fields are $open, $high, $low, $close, $volume, and $vwap. Daily $vwap uses the same price basis as $close and is missing on zero-volume days. For example, $vwap/$close is VWAP0. You may use arithmetic and unary signs. Mean, Std, Sum, Min, Max, Rank, Ref, Delta, Slope, Rsquare, Resi, IdxMax and IdxMin take (series, window). Slope, Rsquare and Resi use trailing linear regression on time. IdxMax and IdxMin return the 1-based position within the trailing window. Quantile(series, window, q) requires a numeric literal q in [0,1]. Corr takes (series1, series2, window). Log, Abs and Sign take one argument. Greater(a,b) and Less(a,b) are elementwise maximum and minimum. Use a > b or a < b for a single comparison, e.g. Mean($close > Ref($close, 1), 5). Pairwise operations require at least one series.
 Windows range from 1 to 252 trading days. Ref($close, 1) refers to the previous trading day's close. Rank computes a stock's percentile rank within its own trailing window. Daily RankIC measures the correlation across stocks between their factor ranks and realized return ranks.
 Stock-day coverage is reported with no minimum percentage. RankIC must be defined on at least {FACTOR_VALID_DAY_PERCENT}% of days with distinct returns. Daily ranks use only stocks with both a finite score and a finite return. Both must vary within that set. Partial ties receive average ranks.
@@ -184,7 +184,7 @@ def mining_contract(task):
              f"Run Python offline in /work. /data/train/bars.csv has symbol, date, open, high, low, close, volume, vwap, y. "
              f"At close T the target y is open(T+{exit_day}) / open(T+1) - 1. The last {exit_day} sessions "
              f"of each independent window have no label. All opens use trading days. {scope}"
-             "Submit one Qlib expression up to 512 characters using trial(source=...) and submit_final(candidate=N) "
+             "Submit one Qlib expression using trial(source=...) and submit_final(candidate=N) "
              "or directly submit_final(source=...).",
              "\n".join(_FACTOR.splitlines()[1:3]),
              f"At least {r.min_stocks} stocks and 90% finite joint coverage per valid day. "

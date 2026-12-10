@@ -5,7 +5,6 @@ import numpy as np
 from qlib.contrib.data.loader import Alpha158DL
 
 from quant_bench.evaluation.factor.expressions import formula
-from quant_bench.evaluation.factor.mining import validate_expression
 
 METHODS = ("alpha158", "grid", "gp", "ridge")
 SEED = 1207
@@ -46,7 +45,7 @@ def genetic_programming(fitness, *, seed=SEED):
             child = f"({left}){rng.choice('+-*')}({right})"
             if rng.random() < .35:
                 child = f"{rng.choice(['Mean','Rank','Delta'])}({child},{rng.choice([3,5,10,20])})"
-            if len(child) <= 512 and child not in archive:
+            if child not in archive:
                 children[child] = None
             if len(children) == 16:
                 break
@@ -100,7 +99,6 @@ def shortlist(bars, labels, methods=METHODS, budget=5):
     scores = {}
     def fitness(expr):
         if expr not in scores:
-            validate_expression(expr)
             scores[expr] = train_ic(formula(expr, bars), labels)
         return scores[expr]
 
@@ -205,7 +203,6 @@ def search_script(method):
         "import json, random\nimport numpy as np\nimport pandas as pd",
         f"SEED={SEED!r}\nMETHODS={METHODS!r}\nRIDGE_FEATURES={RIDGE_FEATURES!r}",
         "def alpha158(): return " + repr(alpha158()),
-        "def validate_expression(expr):\n    if len(expr)>512: raise ValueError('expression too long')",
         *declarations,
         "formula=training_values",
         "frame=pd.read_csv('/data/train/bars.csv')",
