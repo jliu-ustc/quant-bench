@@ -31,6 +31,18 @@ class PackageTests(unittest.TestCase):
             for path in sorted((root / "tasks").glob("*/*/task.yaml")):
                 task = Task.load(path)
                 counts[task.kind] += 1
+                public = Path(tmp) / "instructions" / task.id
+                public_package(task, public)
+                prompt = (public / "instruction.md").read_text()
+                self.assertTrue(prompt.startswith("You are "))
+                self.assertIn(f"Task ID: {task.id}.", prompt)
+                self.assertEqual(prompt.count(task.objective), 1)
+                headings = [line for line in prompt.splitlines() if line.startswith("## ")]
+                self.assertEqual(headings, ["## Objective", "## Raw inputs", "## Submission", "## Evaluation", "## Tools and budget"])
+                self.assertNotIn(str(task.test[0]), prompt)
+                if task.kind == "factor" and task.difficulty == "hard":
+                    self.assertEqual(expand(task), [task])
+                    self.assertEqual(len(task.mining_rules.windows), 3)
                 for fold in expand(task):
                     self.assertNotIn(fold.id, ids)
                     ids.add(fold.id)
@@ -48,5 +60,5 @@ class PackageTests(unittest.TestCase):
                         public_package(fold, public)
                         self.assertFalse((public / "private").exists())
                         self.assertNotIn(fold.diagnosis_rules.rule, (public / "instruction.md").read_text())
-        self.assertEqual(counts, dict(diagnosis=18, prediction=12, factor=12, portfolio=12, end_to_end=12, strategy_improvement=4))
-        self.assertEqual(len(ids), 166)
+        self.assertEqual(counts, dict.fromkeys(("diagnosis", "prediction", "factor", "portfolio", "end_to_end", "strategy_improvement"), 10))
+        self.assertEqual(len(ids), 134)

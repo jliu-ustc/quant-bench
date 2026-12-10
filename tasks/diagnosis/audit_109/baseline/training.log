@@ -1,0 +1,6 @@
+Synthetic public training replay. All observations and executions below are generated from the supplied program.
+constraints={"max_weight":0.4,"max_turnover":0.4}
+data={"as_of":5,"opens":[19.8325,20.3684,20.5368,19.7956,20.4017,21.2624,21.1503,20.915],"x":[0.4754,0.0873,0.3415,0.3881,-0.2866,0.3012,0.4997,0.1125]}
+state={"previous":["AX","BY","CZ"],"weights":{"AX":0.2,"BY":0.2,"CZ":0.2},"risk":{"AX":0.025,"BY":0.03,"CZ":0.02}}
+signal={"forecast":0.005594236610699957}
+target={"AX":0.3243243243243243,"BY":0.2702702702702703,"CZ":0.4}

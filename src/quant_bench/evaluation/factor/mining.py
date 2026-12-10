@@ -9,7 +9,7 @@ from scipy.stats import rankdata
 from ...contracts import CandidateError, DataUnavailable
 from ...report import fingerprint
 from .expressions import formula, parse, syntax_tree
-from ..metrics import member_values, open_to_open_returns, _daily_turnover
+from ..metrics import member_values, open_to_open_returns, _daily_turnover, tail_return
 
 
 def rules_digest(task):
@@ -59,21 +59,13 @@ def groups(task, session, panel, dates, columns):
     return {}
 
 
-def tail_return(values, returns, reverse=False):
-    # Split boundary ties evenly, independent of column order.
-    k = max(1, len(values)//5)
-    x = -values if reverse else values
-    edge = np.partition(x, k-1)[k-1]
-    better = x < edge
-    return float((returns[better].sum() + (k-better.sum())*returns[x == edge].mean()) / k)
-
-
 def mean(values):
     return float(np.mean(values)) if len(values) else None
 
 
 def scenario(raw, labels, refs, mask, minimum):
-    ic, gain, variance, similarities, longs, spreads = [], [], [], [], [], []
+    ic, gain, variance, similarities, longs, shorts, spreads = [], [], [], [], [], [], []
+    pearson = []
     eligible = pairs = possible = 0
     for row, y, x, keep in zip(raw, labels, refs, mask, strict=True):
         allowed = keep & np.isfinite(y)
@@ -93,6 +85,7 @@ def scenario(raw, labels, refs, mask, minimum):
         z = unit_ranks(np.column_stack((v, r, x[ok])))
         f, target, reference = z[:, 0], z[:, 1], z[:, 2:]
         ic.append(float(f @ target))
+        pearson.append(float(np.corrcoef(v, r)[0, 1]))
         if reference.shape[1]:
             incr, residual = project(f, target, reference)
             gain.append(incr)
@@ -100,13 +93,17 @@ def scenario(raw, labels, refs, mask, minimum):
             similarities.append(f @ reference)
         top = tail_return(v, r, True)
         longs.append(top)
-        spreads.append(top-tail_return(v, r))
+        bottom = tail_return(v, r)
+        shorts.append(bottom)
+        spreads.append(top-bottom)
     std = float(np.std(ic, ddof=1)) if len(ic) > 1 else 0.0
-    return dict(eligible_days=eligible, valid_days=len(ic), pairs=pairs, eligible_pairs=possible,
+    pearson_std = np.std(pearson, ddof=1) if len(pearson) > 1 else 0.0
+    return dict(ic=mean(pearson), icir=mean(pearson)/pearson_std if pearson_std > 1e-10 else None,
+                eligible_days=eligible, valid_days=len(ic), pairs=pairs, eligible_pairs=possible,
                 coverage=pairs/possible if possible else 0.0,
                 rank_ic=mean(ic), rank_icir=mean(ic)/std if std > 1e-10 else None,
                 positive_ic_rate=mean(np.array(ic) > 0), incremental_ic=mean(gain),
-                residual_variance_ratio=mean(variance), top_quintile_return=mean(longs),
+                residual_variance_ratio=mean(variance), top_5pct_return=mean(longs), bottom_5pct_return=mean(shorts),
                 long_short_return=mean(spreads)), similarities
 
 

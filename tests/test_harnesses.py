@@ -70,4 +70,4 @@ class NativeHarnessTests(unittest.TestCase):
         from harbor_matrix import exercise
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         exercise(Path(os.environ["QUANT_BENCH_TEST_CONFIG"]), folder,
-                 ["factor_cn_1d_easy"], ["pi", "dataelf", "deepseekharness"])
+                 ["factor_large_cap_daily"], ["pi", "dataelf", "deepseekharness"])

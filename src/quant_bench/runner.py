@@ -266,7 +266,9 @@ class Run:
             if type(index) is not int or not 1 <= index <= len(self.trials):
                 raise CandidateError("unknown candidate")
             source = self.trials[index-1]
-        valid = isinstance(source, str) and 0 < len(source.strip()) <= 16384
+        valid = isinstance(source, str) and bool(source.strip())
+        if valid and self.task.kind != "factor":
+            valid = len(source.strip()) <= 16384
         if name == "submit_final":
             if not valid:
                 raise CandidateError("missing or oversized submission")

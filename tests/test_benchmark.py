@@ -82,7 +82,7 @@ class BenchmarkTests(unittest.TestCase):
         from quant_bench.harbor.matrix import task_path
         for path in (ROOT / "tasks").glob("*/*/task.yaml"):
             self.assertEqual(task_path(path.parent.name, ROOT), path)
-        self.assertEqual(len(list((ROOT / "tasks").glob("*/*/task.yaml"))), 70)
+        self.assertEqual(len(list((ROOT / "tasks").glob("*/*/task.yaml"))), 60)
 
     def test_public_price_and_submission_instructions(self):
         for kind in ("factor", "portfolio", "prediction"):
@@ -138,6 +138,17 @@ class BenchmarkTests(unittest.TestCase):
                 self.assertRegex(path.name, r"^factor_[0-9]{8}_[0-9]{6}$")
                 self.assertTrue(path.is_dir())
                 self.assertFalse((path / "task.json").exists())
+
+    def test_long_factor_expression_trial_and_direct_submission(self):
+        term = "($close + 0 * $volume)"
+        source = "+".join([term] * 24)
+        self.assertGreater(len(source), 512)
+        with tempfile.TemporaryDirectory() as root:
+            run = Run(sample("factor"), TestSkill(), root)
+            trial = run.dispatch("trial", {"source": source}, "trial")
+            self.assertIn("candidate", trial)
+            run.dispatch("submit_final", {"source": source.replace("+", "+" + " " * 512)}, "direct")
+            self.assertEqual(run.finish("completed")["status"], "submitted")
 
     def test_budget_freeze_and_retry(self):
         with tempfile.TemporaryDirectory() as root:

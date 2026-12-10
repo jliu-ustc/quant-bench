@@ -21,7 +21,7 @@ class HarborGradingTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
-        self.task = expand(Task.load(resource_root() / "tasks/factor/factor_cn_1d_easy/task.yaml"))[0]
+        self.task = expand(Task.load(resource_root() / "tasks/factor/factor_large_cap_daily/task.yaml"))[0]
         frozen = self.root / "tasks" / self.task.id
         freeze(self.task, frozen)
         group = {"tasks": [self.task.id], "methods": ["fixed"], "repeats": 1, "budget": {}}
@@ -103,7 +103,7 @@ class HarborGradingTests(unittest.TestCase):
         grades(.12)
 
     def test_quarterly_archive_is_published_only_when_complete(self):
-        task = Task.load(resource_root() / "tasks/strategy_improvement/rebalance_medium_001/task.yaml")
+        task = Task.load(resource_root() / "Legacy/tasks/strategy_improvement/rebalance_medium_001/task.yaml")
         submission = self.trial / "submission"
         submission.mkdir()
         (submission / "strategy.py").write_text(task.baseline)
@@ -172,7 +172,7 @@ class HarborGradingTests(unittest.TestCase):
         config = self.root / "run.yaml"
         config.write_text(yaml.safe_dump(dict(snapshots={"cn": str(market)},
                           harnesses={"fixed": {"type": "external", "command": ["python", "client.py"]}},
-                          matrix=[dict(tasks=["factor_cn_1d_easy"], methods=["fixed"], windows=[1])])))
+                          matrix=[dict(tasks=["factor_large_cap_daily"], methods=["fixed"], windows=[1])])))
         experiment = self.root / "cutoff-test"
         job, = prepare(config, experiment)
         self.trial = experiment / "group-001/attempt"

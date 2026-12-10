@@ -157,6 +157,7 @@ def prepare(config_pathname, experiment, *, cfg=None):
                     record["tasks"][fold.id] = dict(sha256=bundle_digest(folder), rules=evaluator_digest(fold), snapshot=key)
                 public = experiment / "packages" / name / fold.id
                 public_package(apply_budget(fold, group.get("budget", {})), public,
+                               gpu=effective if eligible(fold) else None,
                                image=cfg.get(f"research_image_v{fold.version}") or f"quant-bench-research:{fold.version}")
                 entries.append({"path": str(public)})
         record["groups"][name] = dict(tasks=selected, methods=methods, repeats=repeats, budget=group.get("budget", {}),
@@ -222,12 +223,12 @@ def check_fraction(task, snapshot):
         validate_fraction(task, store)
 
 
-def public_package(task, folder, *, skill_file=None, image=None):
+def public_package(task, folder, *, skill_file=None, image=None, gpu=None):
     env = folder / "environment"
     tests = folder / "tests"
     for d in (env, tests):
         d.mkdir(exist_ok=True, parents=True)
-    (folder / "instruction.md").write_text(instructions(task, skill_file=skill_file), encoding="utf-8")
+    (folder / "instruction.md").write_text(instructions(task, skill_file=skill_file, gpu=gpu), encoding="utf-8")
     (folder / "task.toml").write_text(f'''schema_version = "1.4"
 [task]
 name = "quantbench/{task.id}"

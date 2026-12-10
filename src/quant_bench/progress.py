@@ -314,7 +314,7 @@ def print_score_table(result, stream, *, log_path=None, run_path=None, run_info=
             table.add_row("运行信息" if index == 0 else "", label, Text(str(value)))
 
     labels = {"incremental_ic": "增量 IC", "robust_incremental_ic": "稳健增量 IC",
-              "top_quintile_return": "最高五分组毛收益", "long_short_return": "高低组毛收益差",
+              "top_5pct_return": "前 5% 毛收益", "bottom_5pct_return": "后 5% 毛收益", "long_short_return": "高低组毛收益差",
               "rank_ic": "RankIC", "rank_icir": "RankICIR", "ic": "IC", "icir": "ICIR",
               "ic_daily_std": "每日 IC 标准差", "rank_ic_daily_std": "每日 RankIC 标准差",
               "mse": "MSE", "mse_bps2": "MSE（bp²）", "rmse_bps": "RMSE（bp）", "arr": "年化收益率", "sr": "夏普比率", "cr": "卡玛比率",

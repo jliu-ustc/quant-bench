@@ -228,7 +228,7 @@ if __name__ == "__main__":
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--config", type=Path, required=True)
     p.add_argument("--output", type=Path, required=True)
-    p.add_argument("--tasks", nargs="+", default=["factor_cn_1d_easy"])
+    p.add_argument("--tasks", nargs="+", default=["factor_large_cap_daily"])
     p.add_argument("--methods", nargs="+", choices=("pi","dataelf","deepseekharness"), default=["pi","dataelf","deepseekharness"])
     args=p.parse_args()
     exercise(args.config,args.output,args.tasks,args.methods)

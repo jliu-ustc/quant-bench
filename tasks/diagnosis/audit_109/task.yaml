@@ -1,0 +1,48 @@
+version: 2
+id: audit_109
+kind: diagnosis
+difficulty: hard
+market: us
+objective: Audit the US forecast-to-risk allocation across a membership transition. Audit a rolling market
+  forecast and inverse-risk portfolio. At each close T, train on the last three samples with fully observed
+  labels. For sample d, y[d] = opens[d+2]/opens[d+1] - 1. Use trading sessions. Fit one-factor ridge regression
+  with no intercept and penalty 1, beta = sum(x[d]*y[d]) / (1 + sum(x[d]**2)). Forecast beta*x[T]. If
+  strictly positive, normalize inverse volatilities over current members, then cap at max_weight without
+  redistribution. Otherwise the ideal target is all cash. Move from actual weights as far as allowed toward
+  these targets under the gross turnover limit. The supplied time series and risk snapshots are synthetic.
+research_sources:
+- arxiv
+- openreview
+- github
+- akshare_news
+- akshare_reports
+- cninfo_announcements
+- alternative_news_cctv
+- financial_statements
+universe: sp500
+train:
+- 2024-10-01
+- 2025-03-31
+validation:
+- 2025-04-01
+- 2025-06-30
+test:
+- 2025-07-01
+- 2025-09-30
+signal_time: after_close_America/New_York
+horizon: 1
+adjustment:
+  research: hfq
+max_trials: 5
+max_python_calls: 30
+timeout_seconds: 5000
+grading_seconds: 600
+model_step_seconds: 30
+strategy_step_seconds: 15
+portfolio:
+  price_limits: ignore
+  initial_cash: 1000000
+  max_weight: 0.4
+  max_turnover: 0.4
+  buy_fee: 0.0005
+  sell_fee: 0.0015

@@ -61,7 +61,7 @@ class DailyContracts(unittest.TestCase):
     def test_published_matrix_and_defaults(self):
         from quant_bench.harbor.matrix import public_package
         paths = sorted((ROOT / "tasks").glob("*/*/task.yaml"))
-        self.assertEqual(len(paths), 70)
+        self.assertEqual(len(paths), 60)
         with tempfile.TemporaryDirectory() as tmp:
             for path in paths:
                 task = Task.load(path)

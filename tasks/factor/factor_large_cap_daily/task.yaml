@@ -1,0 +1,41 @@
+version: 2
+id: factor_large_cap_daily
+market: cn
+kind: factor
+difficulty: easy
+objective: Discover one price-volume factor that ranks next-session returns among current CSI 300 members.
+universe: csi300
+train:
+- 2024-10-01
+- 2025-03-31
+validation:
+- 2025-04-01
+- 2025-06-30
+test:
+- 2025-07-01
+- 2026-03-31
+signal_time: after_close_Asia/Shanghai
+horizon: 1
+adjustment:
+  research: hfq
+research_sources:
+- arxiv
+- openreview
+- github
+- akshare_news
+- akshare_reports
+- cninfo_announcements
+- alternative_news_cctv
+- financial_statements
+max_trials: 5
+max_python_calls: 30
+timeout_seconds: 8000
+python_call_timeout_seconds: 300
+mining_rules:
+  windows:
+  - - 2025-07-01
+    - 2025-09-30
+  - - 2025-10-01
+    - 2025-12-31
+  - - 2026-01-01
+    - 2026-03-31

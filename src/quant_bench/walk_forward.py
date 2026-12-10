@@ -26,6 +26,7 @@ def windows(start):
 
 def enabled(task):
     return (task.version == 2 and not task.diagnosis
+            and not (task.mining_rules and task.difficulty == "hard")
             and not task.admission and not task.walk_forward_fold)
 
 

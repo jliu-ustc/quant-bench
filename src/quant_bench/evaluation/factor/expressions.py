@@ -103,8 +103,8 @@ def parse(node):
 
 
 def syntax_tree(source):
-    if len(source) > 512 or "_" in source:
-        raise CandidateError("invalid formula length or field")
+    if "_" in source:
+        raise CandidateError("invalid formula field")
     try:
         tree = ast.parse(re.sub(r"\$([a-z]+)", r"field_\1", source.strip()), mode="eval")
     except SyntaxError as exc:

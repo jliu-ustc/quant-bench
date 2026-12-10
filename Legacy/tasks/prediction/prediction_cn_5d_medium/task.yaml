@@ -1,0 +1,42 @@
+---
+version: 2
+id: prediction_cn_5d_medium
+market: cn
+kind: prediction
+difficulty: medium
+objective: Build a model to forecast 5-day open-to-open stock returns.
+universe: csi300+csi500
+train:
+- 2023-01-01
+- 2024-12-31
+validation:
+- 2025-01-01
+- 2025-06-30
+test:
+- 2025-07-01
+- 2025-09-30
+signal_time: after_close_Asia/Shanghai
+horizon: 5
+adjustment:
+  research: hfq
+research_sources:
+- arxiv
+- openreview
+- github
+- akshare_news
+- akshare_reports
+- cninfo_announcements
+- alternative_news_cctv
+- financial_statements
+max_trials: 5
+max_python_calls: 30
+timeout_seconds: 8000
+python_call_timeout_seconds: 300
+prediction_inputs: mixed
+factor_library_path: ../../../../factor-library/alpha158.json
+prediction_rules:
+  cohort_seed: quant-bench-stock-transfer-1207
+  cohort_splits:
+  - 70
+  - 80
+  rolling_window: 60

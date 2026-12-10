@@ -18,7 +18,7 @@ class GradedEndToEndTests(unittest.TestCase):
             raise CandidateError("weights exceed cap")
         self.assertIsNone(replacement_score(invalid, {})["portfolio_utility"])
     def test_graded_matrix(self):
-        tasks = [Task.load(p) for p in Path("tasks/end_to_end").glob("*/task.yaml")]
+        tasks = [Task.load(p) for p in Path("Legacy/tasks/end_to_end").glob("*/task.yaml")]
         assert len(tasks) == 12 and sum(len(expand(t)) for t in tasks) == 36
         for t in tasks:
             assert t.primary_metric == "portfolio_utility" and t.portfolio.max_turnover == .4
@@ -49,7 +49,7 @@ class GradedEndToEndTests(unittest.TestCase):
         def decide(day, state, rules, forecasts):
             assert set(forecasts) == set(state["weights"])
             return {"B":.05} if forecasts["B"] else {}
-        task = Task.load("tasks/end_to_end/end_to_end_us_5d_hard/task.yaml")
+        task = Task.load("Legacy/tasks/end_to_end/end_to_end_us_5d_hard/task.yaml")
         with tempfile.TemporaryDirectory() as tmp:
             result = score(decide,panel,bounds,task.portfolio,signals=signals,
                            monitor=Utility(),output=Path(tmp))

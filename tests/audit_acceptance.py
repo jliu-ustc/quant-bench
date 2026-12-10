@@ -18,7 +18,7 @@ import yaml
 
 
 def tasks():
-    return [Task.load(p) for p in sorted((ROOT / "tasks/diagnosis").glob("*/task.yaml"))]
+    return [Task.load(p) for p in sorted((ROOT / "Legacy/tasks/diagnosis").glob("*/task.yaml"))]
 
 
 def witness(task):

@@ -31,7 +31,7 @@ class AllocationTests(unittest.TestCase):
     def test_trial_applies_each_quarter_allowance_independently(self):
         from unittest.mock import patch
         from quant_bench.evaluation.portfolio.allocation import score_trial
-        task = Task.load("tasks/portfolio/portfolio_us_1d_hard/task.yaml")
+        task = Task.load("Legacy/tasks/portfolio/portfolio_us_1d_hard/task.yaml")
         windows = []
         def evaluate(contract, session, bundle, image, stage, deadline):
             windows.append(tuple(map(str, contract.validation)))
@@ -44,7 +44,7 @@ class AllocationTests(unittest.TestCase):
         self.assertAlmostEqual(out["raw_utility"], .04)
 
     def test_catalog_and_equal_weight_wfo(self):
-        paths = sorted(Path("tasks/portfolio").glob("*/task.yaml"))
+        paths = sorted(Path("Legacy/tasks/portfolio").glob("*/task.yaml"))
         self.assertEqual(len(paths),12)
         for path in paths:
             task = Task.load(path)
@@ -60,14 +60,14 @@ class AllocationTests(unittest.TestCase):
 
     def test_fixed_lists_shared_across_horizons_and_windows(self):
         from quant_bench.grading import evaluator_digest
-        from quant_bench.research.protocol import daily_contract
+        from quant_bench.research.protocol import instructions
         for market in ("cn", "us"):
-            tasks = [Task.load(f"tasks/portfolio/portfolio_{market}_{h}d_easy/task.yaml") for h in (1, 5)]
+            tasks = [Task.load(f"Legacy/tasks/portfolio/portfolio_{market}_{h}d_easy/task.yaml") for h in (1, 5)]
             names = tasks[0].universe
             self.assertEqual(len(set(names)), 25)
             for task in tasks:
                 self.assertTrue(task.fixed_holdings)
-                self.assertIn(", ".join(names), daily_contract(task))
+                self.assertIn(", ".join(names), instructions(task))
                 for fold in expand(task):
                     self.assertEqual(fold.universe, names)
             task = tasks[0]
@@ -82,7 +82,7 @@ class AllocationTests(unittest.TestCase):
         from unittest.mock import Mock
         from quant_bench.evaluation.portfolio import FixedHoldingsSession
         from quant_bench.evaluation.portfolio.allocation import allocation_inputs
-        task = Task.load("tasks/portfolio/portfolio_us_1d_easy/task.yaml")
+        task = Task.load("Legacy/tasks/portfolio/portfolio_us_1d_easy/task.yaml")
         dates = pd.bdate_range(task.train[0], periods=4)
         row_index = pd.MultiIndex.from_product([task.universe, dates], names=["symbol", "date"])
         bars = pd.DataFrame({"close": 100.}, index=row_index)
@@ -133,7 +133,7 @@ class AllocationTests(unittest.TestCase):
         changed.loc[changed.index.get_level_values("date")>day,"close"] *= 1.7
         after,_ = RiskHistory(changed).model(day,day,held)
         self.assertEqual(model.packet(),after.packet())
-        task = Task.load("tasks/portfolio/portfolio_us_1d_easy/task.yaml")
+        task = Task.load("Legacy/tasks/portfolio/portfolio_us_1d_easy/task.yaml")
         public = AllocationMonitor(task, panel).constraints(day, {}, {})
         self.assertEqual(public["market_dates"][-1], str(day.date()))
         self.assertIsNone(public["annual_volatility"]["D"])
@@ -142,7 +142,7 @@ class AllocationTests(unittest.TestCase):
 
     def test_actual_fill_risk_and_turnover_limits(self):
         panel, dates = market()
-        t = Task.load("tasks/portfolio/portfolio_us_1d_hard/task.yaml")
+        t = Task.load("Legacy/tasks/portfolio/portfolio_us_1d_hard/task.yaml")
         t.portfolio.max_weight = 1.
         t.portfolio.max_turnover = 2.
         start = dates[70]
@@ -162,7 +162,7 @@ class AllocationTests(unittest.TestCase):
         self.assertAlmostEqual(sum(abs(w-state["weights"][s]) for s,w in weights.items()),.1)
 
     def test_quarter_gate_cash_and_negative_utility(self):
-        t = Task.load("tasks/portfolio/portfolio_us_1d_hard/task.yaml")
+        t = Task.load("Legacy/tasks/portfolio/portfolio_us_1d_hard/task.yaml")
         bars,_ = market()
         monitor = AllocationMonitor(t,bars)
         t.allocation_rules.quarterly_allowance = .7
@@ -184,7 +184,7 @@ class AllocationTests(unittest.TestCase):
         from quant_bench.evaluation.portfolio.allocation import allocation_inputs
         from quant_bench.contracts import CandidateError
         bars, dates = market()
-        task = Task.load("tasks/portfolio/portfolio_us_5d_easy/task.yaml")
+        task = Task.load("Legacy/tasks/portfolio/portfolio_us_5d_easy/task.yaml")
         # Frozen symbol_order packages still use the original daily constituent rule.
         task = Task.model_validate(task.model_dump() | {
             "universe": "sp500", "holding_list": {"method": "symbol_order", "count": 2, "minimum_weight": .01}})
@@ -206,13 +206,13 @@ class AllocationTests(unittest.TestCase):
             return dict.fromkeys(state["weights"], .02)
         run(legal)
         self.assertEqual(observed, list(dates[[35,40,45]]))
-        task = Task.load("tasks/portfolio/portfolio_us_1d_medium/task.yaml")
+        task = Task.load("Legacy/tasks/portfolio/portfolio_us_1d_medium/task.yaml")
         _, ranks = allocation_inputs(task,bars)
         self.assertTrue(ranks.iloc[:20].isna().all().all())
         changed = bars.copy()
         changed.loc[changed.index.get_level_values("date") > dates[40], "close"] = 900
         pd.testing.assert_frame_equal(allocation_inputs(task, changed)[1].loc[:dates[40]], ranks.loc[:dates[40]])
-        self.assertEqual(allocation_inputs(Task.load("tasks/portfolio/portfolio_us_1d_hard/task.yaml"), bars), (None,None))
+        self.assertEqual(allocation_inputs(Task.load("Legacy/tasks/portfolio/portfolio_us_1d_hard/task.yaml"), bars), (None,None))
 
     @unittest.skipUnless(os.getenv("QUANT_BENCH_DOCKER_TESTS") == "1", "requires Docker")
     def test_both_markets_grade_each_input_contract_in_docker(self):
@@ -223,7 +223,7 @@ class AllocationTests(unittest.TestCase):
         for market_name in ("cn", "us"):
             for level in ("easy", "medium", "hard"):
                 with self.subTest(market=market_name, difficulty=level):
-                    task = Task.load(f"tasks/portfolio/portfolio_{market_name}_5d_{level}/task.yaml")
+                    task = Task.load(f"Legacy/tasks/portfolio/portfolio_{market_name}_5d_{level}/task.yaml")
                     task.validation = bounds
                     task.test = bounds
                     session = SimpleNamespace(history=lambda stage: bars, confirmed_open_halt=None)
@@ -241,7 +241,7 @@ class AllocationTests(unittest.TestCase):
 
     def test_signal_train_embargo_and_full_tail(self):
         panel,dates=market(190)
-        task=Task.load("tasks/portfolio/portfolio_us_5d_easy/task.yaml")
+        task=Task.load("Legacy/tasks/portfolio/portfolio_us_5d_easy/task.yaml")
         task.train=(dates[0].date(),dates[124].date())
         task.validation=(dates[125].date(),dates[-1].date())
         session=SimpleNamespace(task=task,history=lambda stage:panel)

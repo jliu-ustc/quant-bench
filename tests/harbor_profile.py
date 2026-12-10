@@ -22,7 +22,7 @@ def run_profiles(config, output, profiles):
     run = output / "run.yaml"
     run.write_text(yaml.safe_dump(dict(
         runs_dir=str(output.resolve()), snapshots={"cn":str(snapshot)},
-        harnesses=profiles, matrix=[dict(tasks=["factor_cn_1d_easy"], windows=[1], methods=list(profiles))])))
+        harnesses=profiles, matrix=[dict(tasks=["factor_large_cap_daily"], windows=[1], methods=list(profiles))])))
     return launch(run)
 
 
