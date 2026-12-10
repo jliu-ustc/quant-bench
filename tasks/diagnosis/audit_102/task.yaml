@@ -3,11 +3,11 @@ id: audit_102
 kind: diagnosis
 difficulty: easy
 market: us
-objective: Review the implementation against this design. Score each close by the population standard
-  deviation of the last three simple daily returns ending today, floored at 0.0001. Normalize inverse
-  scores to sum to one, then cap each weight at max_weight without redistributing the excess. Take the
-  largest common step from the actual weights toward these goals under the gross turnover limit. Keep
-  residual cash.
+objective: Audit a US risk-weighted portfolio before applying its orders. Review the implementation against
+  this design. Score each close by the population standard deviation of the last three simple daily returns
+  ending today, floored at 0.0001. Normalize inverse scores to sum to one, then cap each weight at max_weight
+  without redistributing the excess. Take the largest common step from the actual weights toward these
+  goals under the gross turnover limit. Keep residual cash.
 research_sources:
 - arxiv
 - openreview

@@ -3,10 +3,11 @@ id: audit_101
 kind: diagnosis
 difficulty: easy
 market: cn
-objective: Review the implementation against this design. Score each close as close divided by the trailing
-  four-close mean including today, minus one. Allocate 40% each to the two highest scores (ties by ascending
-  symbol), capped at max_weight. All other targets are zero. Take the largest common step from the actual
-  weights toward these goals under the gross turnover limit. Keep residual cash.
+objective: Review a daily momentum portfolio for deployment on Chinese large- and mid-cap stocks. Review
+  the implementation against this design. Score each close as close divided by the trailing four-close
+  mean including today, minus one. Allocate 40% each to the two highest scores (ties by ascending symbol),
+  capped at max_weight. All other targets are zero. Take the largest common step from the actual weights
+  toward these goals under the gross turnover limit. Keep residual cash.
 research_sources:
 - arxiv
 - openreview

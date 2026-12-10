@@ -60,14 +60,14 @@ class AllocationTests(unittest.TestCase):
 
     def test_fixed_lists_shared_across_horizons_and_windows(self):
         from quant_bench.grading import evaluator_digest
-        from quant_bench.research.protocol import daily_contract
+        from quant_bench.research.protocol import instructions
         for market in ("cn", "us"):
             tasks = [Task.load(f"Legacy/tasks/portfolio/portfolio_{market}_{h}d_easy/task.yaml") for h in (1, 5)]
             names = tasks[0].universe
             self.assertEqual(len(set(names)), 25)
             for task in tasks:
                 self.assertTrue(task.fixed_holdings)
-                self.assertIn(", ".join(names), daily_contract(task))
+                self.assertIn(", ".join(names), instructions(task))
                 for fold in expand(task):
                     self.assertEqual(fold.universe, names)
             task = tasks[0]

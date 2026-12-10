@@ -44,7 +44,7 @@ class WalkForwardTests(unittest.TestCase):
 
     def test_reference_cutoff_and_replay(self):
         base = ROOT / "Legacy/tasks/factor/factor_cn_5d_medium/task.yaml"
-        task = Task.load(base)
+        task = Task.load(base, frozen_library=ROOT / "factor-library/research/mining-v1.json")
         for fold in expand(task):
             self.assertEqual(fold.reference_library.document["selected_through"], "2024-12-31")
             self.assertEqual(len(fold.reference_library.members), 25)

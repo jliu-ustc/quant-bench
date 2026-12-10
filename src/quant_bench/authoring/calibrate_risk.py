@@ -69,19 +69,18 @@ def development(args, store):
     if periods.empty:
         raise ValueError("last quarter precedes first quarter")
     start, end = periods[0].start_time.date(), periods[-1].end_time.date()
-    def calibration_task(horizon):
-        name = f"portfolio_{market}_{horizon}d_hard"
-        base = Task.load(resource_root() / "tasks/portfolio" / name / "task.yaml")
-        train_start = (periods[0].start_time - pd.DateOffset(years=2)).date()
-        return base.model_copy(update=dict(train=(train_start, start - timedelta(days=1)),
-                                           validation=(start, end)))
-    task = calibration_task(1)
-    source = session_for(task, store)
-    panel = source.history("validation")
-    history = RiskHistory(panel)
-    def compare(task, model):
-        ses = session_for(task, store)
-        signals = pd.concat([reference_predictions(ses, stage, model=model)
+    tasks = []
+    for path in sorted((resource_root() / "tasks/portfolio").glob("*/task.yaml")):
+        base = Task.load(path)
+        if base.market == market and base.difficulty == "hard":
+            train_start = (periods[0].start_time - pd.DateOffset(years=2)).date()
+            tasks.append(base.model_copy(deep=True, update=dict(train=(train_start, start - timedelta(days=1)),
+                                                                validation=(start, end))))
+    if not tasks:
+        raise ValueError(f"no hard portfolio tasks for {market}")
+
+    def compare(task, model, source, panel, history):
+        signals = pd.concat([reference_predictions(source, stage, model=model)
                              for stage in ("train", "validation")])
         gains = []
         for quarter, bars, bounds in quarter_panels(panel, periods, task.portfolio.volume_lookback):
@@ -93,49 +92,54 @@ def development(args, store):
             gain = dict(selection=ranked["raw_utility"]-float(np.mean(nulls)),
                         timing=timed["raw_utility"]-steady["raw_utility"])
             gains.append(gain)
-            stats.append(dict(market=market, horizon=task.horizon, model=model,
+            stats.append(dict(task_id=task.id, market=market, horizon=task.horizon, model=model,
                               quarter=quarter, ranked=ranked, shuffled=nulls, timed=timed, steady=steady, **gain))
         frame = pd.DataFrame(gains)
         strong = (frame.mean()>0) & ((frame>0).mean()>=0.75)
         return signals, strong, frame.mean()
 
-    for h in (1,5):
-        task = calibration_task(h)
+    for task in tasks:
+        h = task.horizon
+        source = session_for(task, store)
+        panel = source.history("validation")
+        history = RiskHistory(panel)
         # The screening policy precedes calibration and is independent of published limits.
         task.portfolio.max_turnover = 0.20
         task.allocation_rules.tracking_limit_pp = 4.
         task.allocation_rules.quarterly_allowance = 12.
-        ridge, strong, means = compare(task, "ridge")
+        ridge, strong, means = compare(task, "ridge", source, panel, history)
         chosen, signals = "ridge", ridge
         if not strong.any():
-            other, better, other_means = compare(task, "lightgbm")
+            other, better, other_means = compare(task, "lightgbm", source, panel, history)
             if better.any() and other_means.mean() > means.mean():
                 chosen, signals = "lightgbm", other
-        choices[str(h)] = chosen
+        choices[task.id] = chosen
         for quarter, bars, bounds in quarter_panels(panel, periods, task.portfolio.volume_lookback):
             task.portfolio.max_turnover = 2.
             ranked, _ = native(task,history,bars,bounds,signals,"rank",source.confirmed_open_halt)
-            records.append(dict(horizon=h, quarter=quarter, turnover=ranked["mean_turnover"]))
+            records.append(dict(task_id=task.id, horizon=h, quarter=quarter, turnover=ranked["mean_turnover"]))
     turnover = round(float(np.clip(np.median([r["turnover"] for r in records]), 0.05, 0.40)),3)
     daily = []
-    for h in (1,5):
-        task = calibration_task(h)
+    for task in tasks:
+        h = task.horizon
+        source = session_for(task, store)
+        panel = source.history("validation")
+        history = RiskHistory(panel)
         task.portfolio.max_turnover = turnover
-        ses = session_for(task,store)
-        sig = pd.concat([reference_predictions(ses, s, model=choices[str(h)]) for s in ("train","validation")])
+        sig = pd.concat([reference_predictions(source, s, model=choices[task.id]) for s in ("train","validation")])
         for quarter, bars, bounds in quarter_panels(panel, periods, task.portfolio.volume_lookback):
             for method in ("equal","retain"):
                 _, rows = native(task,history,bars,bounds,sig,method,source.confirmed_open_halt)
-                daily.extend((h,quarter,method,row[2] or 0.) for row in rows)
-    obs = pd.DataFrame(daily,columns=["horizon","quarter","method","te"])
+                daily.extend((task.id,h,quarter,method,row[2] or 0.) for row in rows)
+    obs = pd.DataFrame(daily,columns=["task_id","horizon","quarter","method","te"])
     limit = round(max(0.01, obs[obs.method=="equal"].te.quantile(.99),
                       obs[obs.method=="retain"].te.quantile(.50)),3)
-    excess = obs.assign(excess=(obs.te-limit).clip(lower=0)).groupby(["method","horizon","quarter"]).excess.sum()
+    excess = obs.assign(excess=(obs.te-limit).clip(lower=0)).groupby(["method","task_id","horizon","quarter"]).excess.sum()
     allowance = round(max(0.01, excess.loc["equal"].max(), excess.loc["retain"].quantile(.25)),3)
     store_json(args.out/f"calibration-{market}.json",dict(market=market, versions=choices, max_turnover=turnover,
         tracking_limit_pp=limit, quarterly_allowance=allowance, quarters=list(map(str, periods)),
         snapshot=store.snapshot_sha256, comparison=stats, unrestricted_turnover=records,
-        quarterly_excess=[dict(method=k[0],horizon=k[1],quarter=k[2],value=v) for k,v in excess.items()]))
+        quarterly_excess=[dict(method=k[0],task_id=k[1],horizon=k[2],quarter=k[3],value=v) for k,v in excess.items()]))
     print(market,choices,turnover,limit,allowance,flush=True)
 
 

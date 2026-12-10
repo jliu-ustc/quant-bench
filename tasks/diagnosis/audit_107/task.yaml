@@ -3,13 +3,13 @@ id: audit_107
 kind: diagnosis
 difficulty: medium
 market: cn
-objective: Audit the following strategy. For each symbol, raw momentum is today's close divided by the
-  trailing four-close arithmetic mean including today, minus one. Cap today's momentum at the 90th percentile
-  of that symbol's raw momentum observations from the first valid day through today. Use linear interpolation
-  at zero-based sorted position 0.9*(n-1), including n=1. Rank capped values descending, breaking ties
-  by ascending symbol. Aim for 40% per top-two name subject to max_weight and zero elsewhere. Move from
-  current weights toward these goals by the largest common step allowed by max_turnover, keeping residual
-  cash.
+objective: Inspect the Chinese strategy's treatment of unusually large momentum observations. For each
+  symbol, raw momentum is today's close divided by the trailing four-close arithmetic mean including today,
+  minus one. Cap today's momentum at the 90th percentile of that symbol's raw momentum observations from
+  the first valid day through today. Use linear interpolation at zero-based sorted position 0.9*(n-1),
+  including n=1. Rank capped values descending, breaking ties by ascending symbol. Aim for 40% per top-two
+  name subject to max_weight and zero elsewhere. Move from current weights toward these goals by the largest
+  common step allowed by max_turnover, keeping residual cash.
 research_sources:
 - arxiv
 - openreview

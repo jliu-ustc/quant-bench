@@ -92,6 +92,10 @@ class MiningTest(unittest.TestCase):
         self.assertEqual(score(g)["valid_days"],0)
 
     def test_auxiliary_and_penalty(self):
+        # On 40 names the two extreme observations form each five-percent tail.
+        distinct = np.arange(40, dtype=float)
+        self.assertEqual(tail_return(distinct, distinct, True), 38.5)
+        self.assertEqual(tail_return(distinct, distinct), .5)
         x = np.array([1,1,1,1,2,2])
         r = np.arange(6.)
         self.assertEqual(tail_return(x,r,True),4.5)

@@ -3,11 +3,12 @@ id: audit_108
 kind: diagnosis
 difficulty: hard
 market: cn
-objective: Review this point-in-time financial ranking and execution strategy. For each symbol select
-  the latest report period available by this close and the last available revision of that period. Its
-  reported value is the score. Target 40% in each of the two highest scores (ties by ascending symbol),
-  capped at max_weight and zero elsewhere. Rebalance from the actual marked portfolio under the gross
-  turnover limit. No residual order carries over. The supplied event feed is synthetic.
+objective: Review how the portfolio consumes successive financial releases and updates its positions.
+  Review this point-in-time financial ranking and execution strategy. For each symbol select the latest
+  report period available by this close and the last available revision of that period. Its reported value
+  is the score. Target 40% in each of the two highest scores (ties by ascending symbol), capped at max_weight
+  and zero elsewhere. Rebalance from the actual marked portfolio under the gross turnover limit. No residual
+  order carries over. The supplied event feed is synthetic.
 research_sources:
 - arxiv
 - openreview

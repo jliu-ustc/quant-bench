@@ -147,7 +147,7 @@ class BenchmarkTests(unittest.TestCase):
             run = Run(sample("factor"), TestSkill(), root)
             trial = run.dispatch("trial", {"source": source}, "trial")
             self.assertIn("candidate", trial)
-            run.dispatch("submit_final", {"source": source}, "direct")
+            run.dispatch("submit_final", {"source": source.replace("+", "+" + " " * 512)}, "direct")
             self.assertEqual(run.finish("completed")["status"], "submitted")
 
     def test_budget_freeze_and_retry(self):

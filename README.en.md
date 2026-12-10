@@ -2,7 +2,7 @@
 
 QuantBench evaluates financial research agents on 60 tasks covering factor mining, strategy diagnosis, return prediction, portfolio construction, end-to-end research and strategy improvement. Harbor schedules each attempt. Agents use MCP tools to inspect permitted data, test candidates and submit an answer. A deterministic verifier scores the submission on held-out data.
 
-Published tasks declare `kind` and `difficulty` at the top level. Use `diagnosis` for bug diagnosis and `strategy_improvement` for improving a working strategy. Three US momentum tasks supply a working strategy and training logs. Agents may change signals, selection, sizing and execution. Strategies must pass a directional momentum test before receiving their median net Sharpe improvement across three independent quarters. A separate task accepts a scalar rebalancing fraction. Standalone portfolio tasks supply a required list at easy difficulty, ranks at medium difficulty and the current universe at hard difficulty. Rebalancing intervals count trading sessions. NAV is marked daily.
+Published tasks declare `kind` and `difficulty` at the top level. Use `diagnosis` for bug diagnosis and `strategy_improvement` for improving a working strategy. Seven momentum tasks supply a working strategy and its source training log. Agents may change signals, selection, sizing and execution. Strategies must pass a directional momentum test before receiving their median net Sharpe improvement across three independent quarters. Three rebalancing tasks accept a scalar adjustment fraction. Standalone portfolio tasks supply a required list at easy difficulty, ranks at medium difficulty and the current universe at hard difficulty. Rebalancing intervals count trading sessions. NAV is marked daily.
 
 Each family has ten tasks under `tasks/`. The previous 70 tasks are archived in `Legacy/tasks/`. Hard factor tasks evaluate one frozen expression across three hidden quarters.
 
@@ -30,7 +30,7 @@ For every task type, the task YAML selects its research sources. For example, `r
 
 New experiments enable online retrieval by default. Set `research_online: false` to search only local databases. With a GPU backend configured, factor mining, return prediction, portfolio optimization, strategy improvement and end-to-end research offer GPU jobs by default. Blind diagnosis uses CPU. Set `gpu.enabled: false` for CPU-only runs. All methods share the experiment’s retrieval mode, databases and task-specific research deadlines. Experiment records, scores and summaries identify the retrieval mode so offline and online scores can be compared separately.
 
-Each quarter averages its configured attempts before the three quarters are combined with equal weight. All attempts must have a valid score. Hard factor tasks average attempts within each quarter and group before applying the cross-scenario penalty.
+Each quarter averages its configured attempts before the three quarters are combined with equal weight. All attempts must have a valid score. Hard factor tasks use one frozen expression in every quarter and group before applying the stability penalty.
 
 Each matrix group runs the product of `tasks`, `windows` and `methods`. Set `repeats` to request independent attempts. Task paths are relative to the configuration file. Each method names a trusted client configured under `harnesses`. To rescore a submitted trial after an infrastructure failure, use its original directory.
 

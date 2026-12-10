@@ -27,23 +27,41 @@ def next_close_returns(prices):
     return prices.shift(-1) / prices - 1
 
 
+def tail_return(values, returns, reverse=False):
+    # Split boundary ties evenly, independent of column order.
+    k = max(1, len(values)//20)
+    x = -values if reverse else values
+    edge = np.partition(x, k-1)[k-1]
+    better = x < edge
+    return float((returns[better].sum() + (k-better.sum())*returns[x == edge].mean()) / k)
+
+
 def rank_metrics(pred, target, *, allow_undefined=False):
     pred, target = pred.align(target)
-    scores = []
+    scores, pearson, tops, bottoms = [], [], [], []
     pairs = 0
     for day in target.index:
         rows = pd.concat([pred.loc[day], target.loc[day]], axis=1).replace([np.inf, -np.inf], np.nan).dropna()
         pairs += len(rows)
         if len(rows) >= 3 and rows.nunique().min() > 1:
+            values, realized = rows.to_numpy(dtype=float).T
+            pearson.append(float(np.corrcoef(values, realized)[0, 1]))
+            tops.append(tail_return(values, realized, reverse=True))
+            bottoms.append(tail_return(values, realized))
             scores.append(rows.iloc[:, 0].rank().corr(rows.iloc[:, 1].rank()))
     if not scores and allow_undefined and pairs:
-        return {"rank_ic": None, "rank_icir": None, "valid_days": 0, "pairs": pairs,
+        return {"ic": None, "icir": None, "top_5pct_return": None, "bottom_5pct_return": None,
+                "rank_ic": None, "rank_icir": None, "valid_days": 0, "pairs": pairs,
                 "eligible_pairs": int(target.notna().sum().sum())}
     if not scores:
         raise CandidateError("no valid cross-sectional ranks")
     mean = float(np.mean(scores))
     sd = float(np.std(scores, ddof=1)) if len(scores) > 1 else 0
-    return {"rank_ic": mean, "rank_icir": mean/sd if sd > 0 else None, "valid_days": len(scores),
+    ic = float(np.mean(pearson))
+    ic_sd = float(np.std(pearson, ddof=1)) if len(pearson) > 1 else 0.0
+    return {"ic": ic, "icir": ic/ic_sd if ic_sd > 1e-10 else None,
+            "top_5pct_return": float(np.mean(tops)), "bottom_5pct_return": float(np.mean(bottoms)),
+            "rank_ic": mean, "rank_icir": mean/sd if sd > 1e-10 else None, "valid_days": len(scores),
             "pairs": pairs, "eligible_pairs": int(target.notna().sum().sum())}
 
 
