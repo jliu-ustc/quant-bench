@@ -22,6 +22,7 @@ from quant_bench.evaluation.metrics import open_to_open_returns
 
 IMAGE = "quant-bench-research:1"
 MAX_BUNDLE = 32 << 20
+TRIAL_REPORTS = Path("reports/trials")
 
 
 async def capture(command, payload, timeout, limit):
@@ -208,7 +209,12 @@ class Research:
                     path.write_text(content)
                     path.chmod(0o444)
                     mounts.append((path, "/data/baseline/" + file))
-            self.mounts = mounts
+            self.mounts = mounts  # Training inputs shared with GPU jobs.
+            if self.run.task.kind == "end_to_end":
+                reports = self.run.report.path / TRIAL_REPORTS
+                reports.mkdir(parents=True, exist_ok=True)
+                reports.chmod(0o755)
+                mounts = [*mounts, (reports, f"/{TRIAL_REPORTS}")]
             self.scope = container(self.image, self.remaining() + getattr(self.run, "queue_cap", 0), mounts)
             self.name = self.scope.__enter__()
             self.run.report.event("research_environment", image=self.image, cpus=1, memory_mib=2048,

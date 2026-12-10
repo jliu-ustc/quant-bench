@@ -1,0 +1,46 @@
+version: 2
+id: momentum_us_hard
+kind: strategy_improvement
+difficulty: hard
+market: us
+objective: Improve the published long-only medium-term momentum strategy on net Sharpe while preserving its directional intent.
+research_sources: [arxiv, openreview, github, akshare_news, akshare_reports, cninfo_announcements, alternative_news_cctv, financial_statements]
+universe: sp500
+train:
+- 2023-01-01
+- 2024-12-31
+validation:
+- 2025-01-01
+- 2025-06-30
+test:
+- '2025-07-01'
+- '2026-03-31'
+signal_time: after_close_America/New_York
+horizon: 1
+adjustment:
+  research: hfq
+max_trials: 5
+max_python_calls: 30
+timeout_seconds: 8000
+grading_seconds: 600
+model_step_seconds: 30
+strategy_step_seconds: 15
+portfolio:
+  price_limits: ignore
+  initial_cash: 1000000
+  max_weight: 0.12
+  max_turnover: 0.4
+  buy_fee: 0.0005
+  sell_fee: 0.0015
+  slippage_bps: 5
+  volume_lookback: 20
+  max_volume_fraction: 0.025
+diagnosis_rules:
+  rule: momentum-improvement-v1
+  windows:
+  - - '2025-07-01'
+    - '2025-09-30'
+  - - '2025-10-01'
+    - '2025-12-31'
+  - - '2026-01-01'
+    - '2026-03-31'

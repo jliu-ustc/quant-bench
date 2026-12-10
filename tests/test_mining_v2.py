@@ -10,7 +10,8 @@ import numpy as np
 import pandas as pd
 
 from quant_bench.contracts import Task
-from quant_bench.evaluation.factor.mining import MiningStage, apply_eligibility, rules_digest
+from quant_bench.evaluation.factor.expressions import formula
+from quant_bench.evaluation.factor.mining import MiningStage
 
 from quant_bench.research.protocol import instructions
 from quant_bench.runner import Run
@@ -54,50 +55,24 @@ class EligibilityTests(unittest.TestCase):
             self.assertIn("300 seconds", prompt)
             self.assertIn("volume, vwap, y", prompt)
             self.assertIn("$vwap/$close", prompt)
+            self.assertNotIn("min_residual_variance_ratio", public["mining_rules"])
             if t.reference_library:
-                self.assertEqual(t.evaluator_version, "rank-mining-v2")
-                self.assertEqual(public["mining_rules"]["min_residual_variance_ratio"], .05)
-                self.assertIn("residual_variance_ratio >= 0.05", prompt)
-                self.assertNotIn("clone earns zero", prompt)
+                self.assertEqual(t.evaluator_version, "rank-mining-v3")
+                self.assertIn("earns zero incremental IC", prompt)
             else:
-                self.assertNotIn("min_residual_variance_ratio", public["mining_rules"])
                 self.assertEqual(t.evaluator_version, "rank-mining-v1")
         for kind in ("prediction", "portfolio", "end_to_end"):
             self.assertEqual(sample(kind).python_call_timeout_seconds, 300)
 
-    def test_validate_and_digest(self):
-        t = task()
-        cfg = t.model_dump()
-        for invalid in (None, 0, -1, True, 1.1, "0.05"):
-            with self.assertRaises(ValueError):
-                Task.model_validate(dict(cfg, mining_rules=dict(cfg["mining_rules"],
-                                                              min_residual_variance_ratio=invalid)))
+    def test_validate_config(self):
+        cfg = task().model_dump()
+        with self.assertRaises(ValueError):
+            Task.model_validate(dict(cfg, mining_rules=dict(cfg["mining_rules"], min_residual_variance_ratio=.05)))
         for invalid in (0, -1, True, 1.1, "300"):
             with self.assertRaises(ValueError):
                 Task.model_validate(dict(cfg, python_call_timeout_seconds=invalid))
-        missing = cfg["mining_rules"].copy()
-        missing.pop("min_residual_variance_ratio")
-        with self.assertRaises(ValueError):
-            Task.model_validate(dict(cfg, mining_rules=missing))
-        d = rules_digest(t)
-        t.mining_rules.min_residual_variance_ratio = .1
-        self.assertNotEqual(d, rules_digest(t))
 
-    def test_inclusive_boundary_preserves_negative_scores(self):
-        for name in ("cn_1d_medium", "us_5d_hard"):
-            t = task(name)
-            for ratio in [None, .0499999, .05, .35]:
-                stats = dict(eligibility="eligible", residual_variance_ratio=ratio, reasons=[])
-                stats[t.primary_metric] = -.004
-                result = apply_eligibility(t, stats)
-                if ratio is not None and ratio >= .05:
-                    self.assertEqual(result[t.primary_metric], -.004)
-                    self.assertEqual(result["eligibility"], "eligible")
-                else:
-                    self.assertIsNone(result[t.primary_metric])
-                    self.assertEqual(result["eligibility"], "ineligible")
-
-    def test_joint_span_passes_pairwise_check_but_fails_gate(self):
+    def test_joint_reference_span_earns_zero(self):
         # With average ranks, floor(i / 150) and i % 150 jointly span i.
         stage = MiningStage.__new__(MiningStage)
         stage.task = task("us_1d_medium")
@@ -113,10 +88,57 @@ class EligibilityTests(unittest.TestCase):
                 if scores is ordered:
                     self.assertLess(r["max_similarity"], .9)
                 self.assertLess(r["residual_variance_ratio"], 1e-12)
-                self.assertIn("redundant", r["reasons"][0])
-                self.assertIsNone(r["incremental_ic"])
+                self.assertEqual(r["eligibility"], "eligible")
+                self.assertEqual(r["incremental_ic"], 0.)
             self.assertGreater(stage.score(stage.labels)["incremental_ic"], .9)
 
+    def test_near_clones_in_trial_and_hidden_scoring(self):
+        from types import SimpleNamespace
+        from quant_bench.grading import score as grade
+
+        rng = np.random.default_rng(81)
+        dates = pd.bdate_range("2025-01-02", periods=150, name="date")
+        stocks = pd.Index([f"S{i:03d}" for i in range(300)], name="symbol")
+        ref = pd.DataFrame(rng.normal(size=(len(dates), len(stocks))), index=dates, columns=stocks)
+        candidate = ref + .08 * rng.normal(size=ref.shape)
+        sparse = candidate.copy()
+        sparse.iloc[:, :100] = np.nan
+        panel = pd.DataFrame({"open": ref.stack(), "close": candidate.stack(), "high": sparse.stack()})
+
+        reference_values = formula("$open", panel).reindex_like(ref).to_numpy()
+        for name in ("us_1d_medium", "us_1d_hard"):
+            t = task(name)
+            stages = {}
+            for period, count in (("validation", 2), ("test", 3)):
+                stage = MiningStage.__new__(MiningStage)
+                stage.task, stage.stage, stage.panel = t, period, panel
+                stage.labels = candidate
+                stage.names, stage.refs = ["reference"], reference_values[:, :, None]
+                left = np.broadcast_to(np.arange(len(stocks)) < 150, ref.shape)
+                stage.masks = {"left": left, "right": ~left} if t.difficulty == "hard" else {}
+                stage.cuts = np.array_split(np.arange(len(dates)), count)
+                stages[period] = stage
+            session = SimpleNamespace(_mining_stages=stages)
+            run = SimpleNamespace(task=t, session=session)
+            with tempfile.TemporaryDirectory() as folder:
+                path = Path(folder)
+                for expr in ("$open", "$close", "-$close", "$high"):
+                    (path / "factor.json").write_text(json.dumps({"source": expr}))
+                    for result in (Run.score(run, expr, "validation"), grade(t, session, path, None, path)):
+                        with self.subTest(task=name, expr=expr):
+                            value = result[t.primary_metric]
+                            if expr == "$high":
+                                self.assertEqual(result["eligibility"], "ineligible")
+                                self.assertIsNone(value)
+                            else:
+                                self.assertEqual(result["eligibility"], "eligible")
+                                self.assertLess(result["residual_variance_ratio"], .05)
+                                if expr == "$open":
+                                    self.assertEqual(value, 0.)
+                                elif expr == "$close":
+                                    self.assertGreater(value, 0.)
+                                else:
+                                    self.assertLess(value, 0.)
 
 
 class PythonCallTests(unittest.TestCase):

@@ -1,4 +1,4 @@
-"""rank-mining-v1. All projections use ranks of the same stocks on the same day."""
+"""All projections use ranks of the same stocks on the same day."""
 from pathlib import Path
 
 import numpy as np
@@ -174,7 +174,7 @@ class MiningStage:
             all_stats["robust_incremental_ic"] = aggregate(scenes, rules.penalty)
         if reasons:
             all_stats[task.primary_metric] = None
-        return apply_eligibility(task, all_stats)
+        return all_stats
 
 
 def score(task, session, source, stage):
@@ -189,22 +189,6 @@ def score(task, session, source, stage):
     except (ArithmeticError, TypeError, ValueError) as exc:
         raise CandidateError("invalid formula computation") from exc
     return context.score(values)
-
-
-def apply_eligibility(task, metrics):
-    """Use the full-universe daily mean once per stage, before any group penalty."""
-    rules = task.mining_rules
-    if rules.rule == "rank-mining-v1":
-        return metrics
-    threshold = rules.min_residual_variance_ratio
-    ratio = metrics["residual_variance_ratio"]
-    if ratio is None or not ratio >= threshold:
-        metrics["reasons"].append(
-            f"redundant with reference library: residual_variance_ratio < {threshold:g}"
-            if ratio is not None else "residual_variance_ratio unavailable")
-        metrics["eligibility"] = "ineligible"
-        metrics[task.primary_metric] = None
-    return metrics
 
 
 # === Auxiliary factor trading returns (from factor_returns.py) ===

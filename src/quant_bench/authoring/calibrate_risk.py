@@ -47,8 +47,19 @@ def native(task, history, panel, bounds, signals, method, halt, *, seed=None, gr
             return {s:max(0.,w+step*(target-w)) for s,w in names.items()}
         return allocate(method, day, None, state, constraints, pred)
     result = portfolio.score(decide, panel, bounds, task.portfolio, halt,
-                             signals=signals,  monitor=monitor)
+                             signals=signals, monitor=monitor, rebalance_every=task.rebalance_sessions)
     return result, monitor.rows
+
+
+def quarter_panels(panel, periods, lookback):
+    """Include prior volume sessions while starting each backtest at its quarter boundary."""
+    dates = panel.index.get_level_values("date")
+    sessions = dates.unique().sort_values()
+    for period in periods:
+        start, end = period.start_time.normalize(), period.end_time.normalize()
+        first = sessions.searchsorted(start)
+        warmup = sessions[max(0, first - lookback)]
+        yield str(period), panel.loc[(dates >= warmup) & (dates <= end)], (start.date(), end.date())
 
 
 def development(args, store):
@@ -65,23 +76,15 @@ def development(args, store):
         return base.model_copy(update=dict(train=(train_start, start - timedelta(days=1)),
                                            validation=(start, end)))
     task = calibration_task(1)
-    features = None
     source = session_for(task, store)
     panel = source.history("validation")
     history = RiskHistory(panel)
-    quarters = {}
-    for name in map(str, periods):
-        period = pd.Period(name, freq="Q")
-        bounds = period.start_time.date(), period.end_time.date()
-        mask = panel.index.get_level_values("date").to_period("Q") == period
-        quarters[name] = (panel.loc[mask], bounds)
-
     def compare(task, model):
         ses = session_for(task, store)
         signals = pd.concat([reference_predictions(ses, stage, model=model)
                              for stage in ("train", "validation")])
         gains = []
-        for quarter, (bars, bounds) in quarters.items():
+        for quarter, bars, bounds in quarter_panels(panel, periods, task.portfolio.volume_lookback):
             run = partial(native, task, history, bars, bounds, signals, halt=source.confirmed_open_halt)
             ranked, _ = run(method="rank")
             nulls = [run(method="rank", seed=seed)[0]["raw_utility"] for seed in SEEDS]
@@ -109,7 +112,7 @@ def development(args, store):
             if better.any() and other_means.mean() > means.mean():
                 chosen, signals = "lightgbm", other
         choices[str(h)] = chosen
-        for quarter,(bars,bounds) in quarters.items():
+        for quarter, bars, bounds in quarter_panels(panel, periods, task.portfolio.volume_lookback):
             task.portfolio.max_turnover = 2.
             ranked, _ = native(task,history,bars,bounds,signals,"rank",source.confirmed_open_halt)
             records.append(dict(horizon=h, quarter=quarter, turnover=ranked["mean_turnover"]))
@@ -120,7 +123,7 @@ def development(args, store):
         task.portfolio.max_turnover = turnover
         ses = session_for(task,store)
         sig = pd.concat([reference_predictions(ses, s, model=choices[str(h)]) for s in ("train","validation")])
-        for quarter,(bars,bounds) in quarters.items():
+        for quarter, bars, bounds in quarter_panels(panel, periods, task.portfolio.volume_lookback):
             for method in ("equal","retain"):
                 _, rows = native(task,history,bars,bounds,sig,method,source.confirmed_open_halt)
                 daily.extend((h,quarter,method,row[2] or 0.) for row in rows)

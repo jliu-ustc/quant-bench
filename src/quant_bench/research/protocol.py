@@ -196,15 +196,9 @@ def mining_contract(task):
                      "Daily incremental IC is the dot product of residuals after projecting both factor and return "
                      "on all reference ranks by least squares. Center and unit-normalize cross-sectional average "
                      "ranks before projection. Do not renormalize residuals.")
-        if r.rule == "rank-mining-v2":
-            parts.append(
-                f"Eligibility requires residual_variance_ratio >= {r.min_residual_variance_ratio:g} "
-                "in validation and hidden scoring independently. This is the mean over valid days of the "
-                "fraction of factor rank variance unexplained by all reference ranks together (1 - R^2), "
-                "using the full universe before grouping. A redundant factor has no primary score. "
-                "Pairwise similarities are diagnostics only.")
-        else:
-            parts.append("A clone earns zero incremental IC.")
+        parts.append("For an otherwise valid submission, a copy of a reference factor earns zero incremental IC. "
+                     "Residual variance ratio reports the mean fraction of rank variance unexplained by the "
+                     "reference library. It and pairwise similarities are diagnostics only.")
     if r.group_by:
         group = ("two daily index cohorts" if r.group_by == "index" else
                  "two groups split at the daily median trailing 20-day close return volatility (min 15 observations)")
@@ -271,6 +265,9 @@ def daily_contract(task):
             parts += ['Create factors.json with {"factors":[{"name":"unique_name","source":"$close/$open-1"}]}. '
                       "Use one or more distinct named expressions. The model also receives these columns. "
                       "Private factors are not published. All components are required, use of their signals is optional.",
+                      "Successful trials return summary metrics and details_path. Use run_python to read that "
+                      "read-only JSON file for full validation metrics, including per-factor statistics under "
+                      "factors and pairwise correlations under correlations when the factor stage was evaluated.",
                       "\n".join(_FACTOR.splitlines()[1:4])]
         if full or task.kind == "prediction":
             entry = "model/predict.py" if full else "predict.py"
@@ -317,6 +314,21 @@ def daily_contract(task):
                 "is divided equally among verdict, reproduction, fix and preservation. Correct programs are "
                 "scored on the verdict alone."
             ]
+        elif task.diagnosis == "momentum":
+            parts += ["Read /data/baseline/strategy.py and training.log. Submit strategy.py implementing "
+                      "compute_weights(as_of_date, history, portfolio, constraints, signals=None). "
+                      "history is a long DataFrame with symbol, date and daily OHLCV observable through this close. "
+                      "Use portfolio['weights'] keys as today's eligible symbols. Return target portfolio weights. "
+                      "You can change signals, selection, sizing, cash or execution while preserving a long-only "
+                      "medium-term momentum preference. At each close gross absolute weight changes must stay "
+                      "within max_turnover, and targets within max_weight (existing drift may be retained). "
+                      "One-way slippage is 5 bps and each opening fill is capped at 2.5% of prior 20-session volume. "
+                      "In matched-risk and matched-liquidity paths exhibiting sustained relative trends, average "
+                      "realized portfolio exposure to leaders minus laggards must exceed or equal 15% of total NAV "
+                      "over the last 20 observations, in both original and swapped assignments in two permutations. "
+                      "Validation uses separate cases and reports the net Sharpe gain over the supplied program. "
+                      "Formal score is the median paired net Sharpe gain across independent quarters; failure of "
+                      "the intent check or any undefined quarterly Sharpe leaves the score undefined."]
         elif task.diagnosis == "fraction":
             parts += ["Read /data/baseline/strategy.py and training.log. Submit strategy.py with "
                       "rebalance_fraction(as_of_date, history, portfolio, target_weights, constraints). "
@@ -334,8 +346,13 @@ def daily_contract(task):
             if task.allocation_rules:
                 if task.holding_list:
                     names = task.holding_list
-                    signal = (f"Hold the first {names.count} current members in symbol order. Each target weight must "
-                              f"be at least {names.minimum_weight:.2%}. The training table marks required_holding; signals is None.")
+                    if task.fixed_holdings:
+                        signal = ("Use this fixed list throughout training, validation, and testing: "
+                                  + ", ".join(task.universe) + ". Index changes do not replace stocks.")
+                    else:
+                        signal = f"Hold the first {names.count} current members in symbol order."
+                    signal += (f" Each target weight must be at least {names.minimum_weight:.2%}."
+                               " The training table marks required_holding; signals is None.")
                 elif task.ranking:
                     signal = (f"signals contains ranks of trailing {task.ranking.lookback_sessions}-session close returns. "
                               "Rank 1 is highest, ties share the best tied rank, and missing returns have no rank. "
