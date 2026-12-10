@@ -3,7 +3,7 @@
 import argparse
 import json
 import sys
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import datetime
 from statistics import mean
 from pathlib import Path
@@ -51,11 +51,32 @@ def audit_levels(rows):
     return levels
 
 
+def audit_by_method(rows):
+    groups = defaultdict(list)
+    for row in rows:
+        if not (row.get("difficulty") or row.get("primary_metric") == "audit_score"
+                or (row.get("metrics") or {}).get("audit_class")):
+            continue
+        key = (row["harness"], row["model"], json.dumps(row["research_budget"], sort_keys=True),
+               json.dumps(row["budget_override"], sort_keys=True))
+        groups[key].append(row)
+
+    reports = []
+    for (harness, model, budget, overrides), trials in groups.items():
+        stats = audit_summary(trials)
+        reports.append(dict(harness=harness, model=model, research_budget=json.loads(budget),
+                            budget_override=json.loads(overrides), **stats, started=len(trials),
+                            scored=sum(stats["counts"].values()), levels=audit_levels(trials)))
+    return reports
+
+
 def summarize(job, *, repeats=None):
     from ..walk_forward import aggregate
     manifest = job.parent / "experiment.json"
     experiment = json.loads(manifest.read_text()) if manifest.is_file() else {}
+    group = experiment.get("groups", {}).get(job.name, {})
     mode = experiment.get("research", {}).get("mode", "unrecorded")
+    frozen_tasks = {}
     rows = []
     for directory in sorted(p.parent for p in job.glob("*/config.json")):
 
@@ -90,7 +111,25 @@ def summarize(job, *, repeats=None):
         ):
             phase = trial.get(field) or {}
             phases[field] = duration(phase.get("started_at"), phase.get("finished_at"))
+        task_id = bench.get("task_id") or Path((config.get("task") or {}).get("path") or "").name or None
         level = bench.get("difficulty")
+        overrides = bench.get("budget_override", group.get("budget", {}))
+        budget = bench.get("research_budget")
+        # A timed-out trial may have no verifier receipt. Its public frozen task still identifies the audit.
+        if budget is None and task_id in experiment.get("tasks", {}):
+            import yaml
+            from .matrix import BUDGET_FIELDS
+            if task_id not in frozen_tasks:
+                path = manifest.parent / "tasks" / task_id / "task.yaml"
+                try:
+                    config_data = yaml.safe_load(path.read_text())
+                except (OSError, yaml.YAMLError):
+                    config_data = None
+                frozen_tasks[task_id] = config_data if isinstance(config_data, dict) else {}
+            task = frozen_tasks[task_id]
+            if task.get("kind") == "diagnosis":
+                level = level or task.get("difficulty")
+                budget = {**{k: task[k] for k in BUDGET_FIELDS if k in task}, **overrides}
         rows.append(
             {
                 **({"difficulty": level} if level else {}),
@@ -98,7 +137,9 @@ def summarize(job, *, repeats=None):
                 "status": status,
                 "failure_stage": failure_stage,
                 "harbor_exception": exception_type,
-                "task_id": bench.get("task_id") or Path((config.get("task") or {}).get("path") or "").name or None,
+                "task_id": task_id,
+                "research_budget": budget,
+                "budget_override": overrides,
                 "research_mode": bench.get("research_mode", mode),
                 "snapshot_sha256": bench.get("snapshot_sha256"),
                 "evaluator": bench.get("evaluator"),
@@ -106,7 +147,7 @@ def summarize(job, *, repeats=None):
                 "wfo_penalty": bench.get("wfo_penalty"),
                 "primary_metric": bench.get("primary_metric"),
                 "harness": details.get("harness") or bench.get("harness") or (agent.get("kwargs") or {}).get("profile"),
-                "model": details.get("model") or agent.get("model_name"),
+                "model": details.get("model") or bench.get("model") or agent.get("model_name"),
                 "metrics": bench.get("metrics"),
                 "usage": details.get("usage"),
                 "usage_source": details.get("usage_source"),
@@ -122,17 +163,16 @@ def summarize(job, *, repeats=None):
             }
         )
     counts = Counter(r["status"] for r in rows)
-    audit = audit_summary(rows)
-    levels = audit_levels(rows)
+    audits = audit_by_method(rows)
     if repeats is None:
-        group = experiment.get("groups", {}).get(job.name, {})
         repeats = group.get("repeats", 1)
     wfo = aggregate(rows, repeats=repeats)
     return {
         "research_mode": mode,
         **({"walk_forward": wfo} if wfo else {}),
-        **({"audit_levels": levels} if levels else {}),
-        **({"audit": audit} if any(audit["counts"].values()) else {}),
+        **({"audit_by_method": audits} if audits else {}),
+        # Preserve the single-combination report format without ever publishing mixed metrics.
+        **({"audit_levels": audits[0]["levels"], "audit": audit_summary(rows)} if len(audits) == 1 else {}),
         "started": len(rows),
         "scored": counts["scored"],
         "success_rate": counts["scored"] / len(rows) if rows else None,
@@ -152,9 +192,11 @@ def print_job_scores(job, stream):
     for item in summary.get("walk_forward", []):
         print(f"WFO · {item['task_id']} · {item['harness']} · {item['model']} · {item['primary_metric']} "
               f"· {item['quarters']} · 汇总分 {item['score']}", file=stream)
-    if "audit" in summary:
-        audit = summary["audit"]
-        print(f"盲诊分组均分 {audit['class_means']} · 宏平均 {audit['macro_score']} · "
+    for audit in summary.get("audit_by_method", []):
+        budget = audit["research_budget"] or audit["budget_override"]
+        kind = "自定义" if audit["budget_override"] else "标准"
+        print(f"盲诊 · {audit['model']} · {audit['harness']} · {kind}预算 {budget} · "
+              f"有效 {audit['scored']}/{audit['started']} · 分组均分 {audit['class_means']} · 宏平均 {audit['macro_score']} · "
               f"正常题误报率 {audit['false_positive_rate']}", file=stream)
     for row in summary["trials"]:
         directory = job / row["trial"]
@@ -216,7 +258,9 @@ def refresh(experiment):
             if len(values)>1:
                 item["std"]=stdev(values)
             aggregate_rows.append(item)
-        store_json(experiment / "summary.json", {"research_mode":mode, "trials":rows, "scores":aggregate_rows, "groups":by_group})
+        audits = audit_by_method(rows)
+        store_json(experiment / "summary.json", {"research_mode":mode, "trials":rows, "scores":aggregate_rows,
+                                                "groups":by_group, **({"audit_by_method": audits} if audits else {})})
 
 
 def update_native_result(trial):

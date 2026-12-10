@@ -48,5 +48,5 @@ class PackageTests(unittest.TestCase):
                         public_package(fold, public)
                         self.assertFalse((public / "private").exists())
                         self.assertNotIn(fold.diagnosis_rules.rule, (public / "instruction.md").read_text())
-        self.assertEqual(counts, dict(diagnosis=18, prediction=12, factor=12, portfolio=12, end_to_end=12, strategy_improvement=1))
-        self.assertEqual(len(ids), 163)
+        self.assertEqual(counts, dict(diagnosis=18, prediction=12, factor=12, portfolio=12, end_to_end=12, strategy_improvement=4))
+        self.assertEqual(len(ids), 166)

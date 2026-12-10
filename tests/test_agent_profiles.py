@@ -37,6 +37,25 @@ class ProfileTests(unittest.TestCase):
         configure(args, ADAPTERS, harbor=harbor)
         return args
 
+    def test_deepseek_mcp_accepts_long_task_instructions_before_registering_tools(self):
+        options = Namespace(model=None, timeout_ms=8000000)
+        env = {"QUANT_BENCH_DSH_BIN": sys.executable}
+        for prompt in ("short", "策略" * 6000):
+            ADAPTERS["deepseekharness"](env, self.tmp, [], ["trial"], prompt, options)
+            plugins = yaml.safe_load((self.tmp / "bench.patch.yml").read_text())[-1]["insert"]
+            self.assertGreaterEqual(plugins[0]["config"]["maxInstructionBytes"],
+                                    len(("### MCP server: bench\n\n" + prompt).encode()))
+            self.assertEqual(plugins[1]["config"]["names"], ["mcp__bench__trial"])
+
+    def test_dataelf_pi_watchdog_uses_effective_wall_budget(self):
+        for wall_seconds in (5000, 8000, 9800, 11800):
+            with self.subTest(wall_seconds=wall_seconds):
+                env = {"DATAELF_PI_TIMEOUT_SECONDS": "1800"}
+                options = Namespace(model="provider/test", dataelf=sys.executable,
+                                    timeout_ms=wall_seconds * 1000)
+                ADAPTERS["dataelf"](env, self.tmp, [], [], "task", options)
+                self.assertEqual(env["DATAELF_PI_TIMEOUT_SECONDS"], str(wall_seconds))
+
     def test_yaml_only_with_no_installed_native_client(self):
         self.profile["env"] = {"OTHER_API_KEY": "${CLIENT_KEY}", "EXTRA": "yes"}
         args = self.load()
@@ -95,9 +114,9 @@ class ProfileTests(unittest.TestCase):
         papers = self.tmp / "papers-v1.sqlite"
         papers.write_bytes(b"frozen database fixture")
         cfg = {"research": {"papers": papers.name}}
-        offline = freeze_research(cfg, self.tmp)
-        cfg["research_online"] = True
         online = freeze_research(cfg, self.tmp)
+        cfg["research_online"] = False
+        offline = freeze_research(cfg, self.tmp)
         self.assertEqual((offline["mode"], online["mode"]), ("offline", "online"))
         for record, expected in [(offline, False), (online, True)]:
             args = Namespace()

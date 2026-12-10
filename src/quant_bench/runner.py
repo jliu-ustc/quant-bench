@@ -12,15 +12,28 @@ from .data.session import FIELDS
 from .data.session import PartitionUnavailable, Session
 from .research.gateway import GatewayConfig, ResearchGateway
 from .research.gateway.market import TrainingMarket
+from .evaluation.portfolio import FixedHoldingsSession
 from .evaluation import evaluate
 from .evaluation.prediction import score_bundle
 from .contracts import required_files
 from .evaluation import score_submission
-from .research.runtime import Research
+from .research.runtime import Research, TRIAL_REPORTS
 from .research import gpu as gpu_jobs
 from .report import TOOLS, request_summary, safe_error, request_tag
 from .report import Report, fingerprint
 from .factor_library import FactorLibrary, FactorReference
+
+
+def end_to_end_trial_summary(metrics, primary):
+    keys = (primary, "net_return", "sr", "mdd", "mean_turnover", "fees", "slippage_cost")
+    summary = {key: metrics[key] for key in keys if key in metrics}
+    if "factors" in metrics:
+        summary["factor_count"] = len(metrics["factors"])
+        summary["factor_pair_count"] = len(metrics["correlations"])
+    if "model" in metrics:
+        model = metrics["model"]
+        summary["model"] = {key: model[key] for key in ("rank_ic", "rank_icir", "valid_days") if key in model}
+    return summary
 
 
 class Run:
@@ -47,7 +60,8 @@ class Run:
     def _initialize(self, task, skill, snapshot_store, research_online, research_cache, financials_path):
         self.snapshot_store = snapshot_store
         self.data_mode = "snapshot" if snapshot_store is not None else "online"
-        self.session = Session(task, skill, self.report.event, snapshot_store=snapshot_store)
+        session_type = FixedHoldingsSession if task.fixed_holdings else Session
+        self.session = session_type(task, skill, self.report.event, snapshot_store=snapshot_store)
         self.started = time.monotonic()
         members_by_day = None
         universe = task.universe
@@ -328,9 +342,17 @@ class Run:
                         metrics = score_submission(self.task, self.session, snapshot, self.research.image, "validation",
                                                    component=component, deadline=deadline)
                     answer = {"status": "ok", "metrics": metrics}
+                    if self.task.kind == "end_to_end":
+                        details = TRIAL_REPORTS / f"{index}.json"
+                        self.report.write(details, metrics)
+                        (self.report.path / details).chmod(0o444)
+                        answer.update(metrics=end_to_end_trial_summary(metrics, self.task.primary_metric),
+                                      details_path=f"/{details}")
                     if component == "full" and self.task.diagnosis != "audit":
-                        answer["primary_metric"] = "delta_sr" if self.task.diagnosis == "fraction" else self.task.primary_metric
-                    if self.task.diagnosis == "fraction" and metrics["delta_sr"] is None:
+                        answer["primary_metric"] = "delta_sr" if self.task.diagnosis in ("fraction", "momentum") else self.task.primary_metric
+                    if metrics.get("intent_passed") is False:
+                        answer["feedback"] = "Ineligible: failed the public momentum preference test."
+                    elif self.task.diagnosis in ("fraction", "momentum") and metrics["delta_sr"] is None:
                         answer["feedback"] = "The candidate has no defined validation Sharpe ratio."
                     if metrics.get("valid_days") == 0:
                         answer["feedback"] = "RankIC is undefined on every validation day. This candidate has no primary score."

@@ -46,6 +46,7 @@ def dataelf(env, root, relay, names, prompt, options):
     extension = pi_extension(root, relay, dataelf_receipt=True)
     env.update(DATAELF_WORKSPACE=str(root/"runtime"), DATAELF_WORKSPACES_DIR=str(root/"jobs"),
                DATAELF_SQLITE_PATH=str(root/"runtime.sqlite"), DATAELF_ENABLE_SQLITE="0",
+               DATAELF_PI_TIMEOUT_SECONDS=str(options.timeout_ms // 1000),
                DATAELF_PI_LOG_MODE="summary", DATAELF_PI_EXTRA_ARGS=shlex.join(extension))
     if options.model:
         env["DATAELF_PI_MODEL"] = options.model
@@ -63,9 +64,12 @@ def deepseekharness(env, root, relay, names, prompt, options):
     model = options.model or env.get("QUANT_BENCH_DSH_MODEL")
     if model:
         patches.append({"id":"agent-default-model", "config":{"provider":"deepseek-official", "model":model}})
+    # The MCP client counts its server heading as part of the UTF-8 instruction payload.
+    instruction_bytes = len(("### MCP server: bench\n\n" + prompt).encode("utf-8"))
     patches.append({"insert": [
         {"id":"quant-mcp", "name":"@deepseek-ai/dsh-mcp-client",
          "config":{"serverName":"bench", "transport":"stdio", "command":sys.executable, "args":relay,
+                   "maxInstructionBytes":max(32768, instruction_bytes),
                    "startupTimeoutMs":30000, "failOnStartupError":True, "reconnect":{"enabled":False},
                    "toolCallTimeoutMs":max(120000, options.timeout_ms)}},
         {"id":"quant-tools", "name":str(HERE/"dsh_scope.mjs"),

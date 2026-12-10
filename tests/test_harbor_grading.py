@@ -102,6 +102,44 @@ class HarborGradingTests(unittest.TestCase):
         self.assertIn("offline", failed["error"])
         grades(.12)
 
+    def test_quarterly_archive_is_published_only_when_complete(self):
+        task = Task.load(resource_root() / "tasks/strategy_improvement/rebalance_medium_001/task.yaml")
+        submission = self.trial / "submission"
+        submission.mkdir()
+        (submission / "strategy.py").write_text(task.baseline)
+        (self.trial / "quantbench").mkdir()
+        store_json(self.trial / "quantbench/execution.json", {"submission_sha256": bundle_digest(submission)})
+        snapshot = {"path": "/market", "sha256": "fixed", "cutoff_date": None}
+        complete = True
+
+        def replay(task, session, answer, image, scratch):
+            for i in range(1, 4):
+                path = scratch / f"window-{i}"
+                path.mkdir()
+                (path / "nav.parquet").write_bytes(b"nav" if complete else b"partial")
+                if complete or i < 3:
+                    (path / "trades.parquet").write_bytes(b"trades")
+            return {task.primary_metric: 0.25}
+
+        with (patch("quant_bench.harbor.matrix.inputs", return_value=(task, snapshot, {"budget": {}})),
+              patch("quant_bench.grading.LocalSnapshotStore") as store,
+              patch("quant_bench.grading.score", side_effect=replay)):
+            store.return_value.__enter__.return_value = Mock(snapshot_sha256="fixed", snapshot_id="test", max_cutoff_date=None)
+            first = grade_trial(self.trial, refresh_summary=False)
+            verifier = self.trial / "verifier"
+            archive = verifier / first["window_artifacts"]
+            self.assertEqual(sorted(p.relative_to(archive).as_posix() for p in archive.rglob("*.parquet")),
+                             [f"window-{i}/{f}.parquet" for i in (1, 2, 3) for f in ("nav", "trades")])
+            digest = bundle_digest(archive)
+            self.assertEqual(grade_trial(self.trial, refresh_summary=False), first)
+            complete = False
+            failed = grade_trial(self.trial, refresh_summary=False)
+            self.assertTrue(failed["previous_score_retained"])
+            self.assertIn("window-3/trades.parquet", failed["error"])
+            self.assertEqual(load_json(verifier / "result.json"), first)
+            self.assertEqual(bundle_digest(archive), digest)
+            self.assertEqual(list(archive.parent.iterdir()), [archive])
+
     def test_missing_frozen_directory_preserves_score_until_recovered(self):
         self.assertEqual(grade_trial(self.trial)["status"], "no_submission")
         answer = self.submit()

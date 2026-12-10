@@ -60,7 +60,10 @@ class GPU(unittest.TestCase):
         return name, root
 
     def test_tools_and_permissions(self):
-        self.assertIsNone(configure(example(), self.base))
+        settings = example()
+        self.assertTrue(settings.pop("enabled"))
+        self.assertEqual(configure(settings, self.base)["name"], settings["backend"])
+        self.assertIsNone(configure(dict(settings, enabled=False), self.base))
         run = self.run_with_gpu()
         for harness in ("pi","deepseekharness","dataelf","external"):
             run.harness = harness

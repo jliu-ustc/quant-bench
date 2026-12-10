@@ -12,6 +12,7 @@ from mcp.server.mcpserver import Context, MCPServer
 from mcp.types import CallToolResult, TextContent
 
 from quant_bench.contracts import DataUnavailable
+from quant_bench.data.online import research_guidance
 from .config import AuditRejection, DEFAULT_SOURCES, GatewayConfig
 from .pipeline import ResearchGateway
 from ..protocol import instructions
@@ -32,6 +33,9 @@ def build_gateway_instructions(config: GatewayConfig) -> str:
     if set(config.allowed_sources) - {"financial_statements"}:
         lines.append("Use the enabled search tools, then read_document with the returned result_id. "
                      "Choose part='fulltext' for available paper or filing text.")
+    equity_sources = [s for s in config.allowed_sources if s in ("akshare_news", "akshare_reports")]
+    if equity_sources:
+        lines.append(research_guidance(equity_sources, config.tz.key))
     if config.enable_market_tools:
         lines.append("Use get_market_bars with hfq or raw prices. Use next_offset for pagination. "
                      "Summaries, aggregates and custom computations use all rows behind a result_id.")
@@ -100,13 +104,16 @@ def build_research_mcp_server(gateway: ResearchGateway, *, run=None, on_freeze=N
     if "search_news" in tools:
         @server.tool()
         async def search_news(
-            ctx: Context, query: str, source: str = "cninfo_announcements", as_of: str | None
-            = None, start_date: str | None = None, offset: int = 0, request_id: str | None =
-            None,
+            ctx: Context, query: str = "", source: str = "cninfo_announcements",
+            as_of: str | None = None, start_date: str | None = None, offset: int = 0,
+            request_id: str | None = None, symbol: str | None = None,
         ) -> dict:
-            """Search a configured news, announcement or research report source."""
+            """For akshare_news or akshare_reports, use query for keywords and symbol for an optional stock.
+            Supply either or both. Without symbol, search authorized local documents only.
+            With symbol alone, return recent items. Online equity searches require symbol.
+            Other sources use their source-specific query format."""
             return await dispatch(ctx, "search_news", dict(
-                query=query, source=source, as_of=as_of, start_date=start_date, offset=offset,
+                query=query, source=source, as_of=as_of, start_date=start_date, offset=offset, symbol=symbol,
             ), request_id)
 
     if "browse_code" in tools:

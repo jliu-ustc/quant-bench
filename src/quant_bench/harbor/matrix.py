@@ -5,7 +5,7 @@ import re
 import shutil
 import subprocess
 import sys
-from tempfile import mkdtemp
+from tempfile import NamedTemporaryFile, mkdtemp
 
 import yaml
 
@@ -15,7 +15,7 @@ from ..contracts import DataConflict, Task
 from ..data.snapshot import LocalSnapshotStore
 from ..evaluation.diagnosis import validate_fraction
 from ..research.protocol import instructions
-from ..research.gpu import eligible
+from ..research.gpu import configure as configure_gpu, eligible
 
 HERE = Path(__file__).resolve().parent
 from ..grading import evaluator_digest
@@ -93,8 +93,9 @@ def check_frozen_market(store, snapshot):
         raise DataConflict(f"frozen market cutoff changed: expected {snapshot['cutoff_date']}, got {current['cutoff_date']}")
 
 
-def prepare(config_pathname, experiment):
-    cfg = read_config(config_pathname)
+def prepare(config_pathname, experiment, *, cfg=None):
+    if cfg is None:
+        cfg = read_config(config_pathname)
     concurrency = cfg.get("concurrency", 1)
     if type(concurrency) is not int or concurrency < 1:
         raise ValueError("concurrency must be a positive integer")
@@ -104,11 +105,9 @@ def prepare(config_pathname, experiment):
         raise ValueError("matrix must contain at least one group")
     sources = set()
     record = { "tasks": {}, "snapshots": {}, "groups": {}, "methods": {}, "concurrency": concurrency}
-    gpu = cfg.get("gpu") or {}
-    if gpu.get("enabled"):
-        from ..research.gpu import configure
-        effective = configure(gpu, directory)
-        record["gpu"] = {"backend": gpu["backend"], "limits":effective["limits"]}
+    effective = configure_gpu(cfg.get("gpu"), directory)
+    if effective:
+        record["gpu"] = {"backend": effective["name"], "limits": effective["limits"]}
     else:
         record["gpu"] = {"enabled":False}
     origins = {}
@@ -177,13 +176,22 @@ def launch(config):
     parent = config_path(config.parent, cfg.get("runs_dir", "runs"))
     parent.mkdir(exist_ok=True, parents=True)
     experiment = Path(mkdtemp(prefix="experiment-", dir=parent))
-    jobs = prepare(config, experiment)
+    jobs = prepare(config, experiment, cfg=cfg)
     print(f"QuantBench experiment: {experiment}", flush=True)
-    env = dict(adapter_environment(), QUANT_BENCH_CONFIG=str(config), QB_PYTHON=sys.executable)
-    for job in jobs:
-        path = experiment / (job["job_name"] + ".json")
-        store_json(path, job)
-        subprocess.run([launcher, "run", "-c", str(path)], env=env, check=True)
+    profiles = {a["kwargs"]["profile"] for job in jobs for a in job["agents"]}
+    # Only the selected operator profiles belong in the batch. A profile may contain
+    # inline credentials, so keep this private copy outside the experiment artifacts.
+    settings = {**cfg, "harnesses": {name: cfg["harnesses"][name] for name in sorted(profiles)}}
+    with NamedTemporaryFile(mode="w", encoding="utf-8", suffix=".yaml",
+                            dir="/dev/shm" if Path("/dev/shm").is_dir() else None) as frozen:
+        yaml.safe_dump(settings, frozen)
+        frozen.flush()
+        env = dict(adapter_environment(), QUANT_BENCH_CONFIG=frozen.name,
+                   QB_HARBOR_CONFIG_DIR=str(config.parent), QB_PYTHON=sys.executable)
+        for job in jobs:
+            path = experiment / (job["job_name"] + ".json")
+            store_json(path, job)
+            subprocess.run([launcher, "run", "-c", str(path)], env=env, check=True)
     from .summary import print_job_scores, refresh
     refresh(experiment)
     for job in jobs:
